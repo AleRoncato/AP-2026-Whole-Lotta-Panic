@@ -403,3 +403,74 @@ fn explore_does_not_enter_a_cell_taken_by_a_visible_ship() {
     assert_eq!(explore_action(&world, &free, island), Action::Move { to: way_out });
     assert_eq!(explore_action(&world, &taken, island), Action::Hold);
 }
+
+/// Calls `f` with a context made of `world` and `snapshot`, an empty
+/// memory and no diplomacy.
+fn with_context<T>(world: &StaticWorld, snapshot: &GameSnapshot, f: impl FnOnce(&DecisionContext<'_>) -> T) -> T {
+    let report = DiplomaticReport::default();
+    let memory = ShipMemory::new();
+    let ctx = DecisionContext {
+        world,
+        snapshot,
+        report: &report,
+        observations: &[],
+        memory: &memory,
+        trusted_treasure: None,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+
+    f(&ctx)
+}
+
+#[test]
+fn module_evaluate_proposes_the_islands_of_the_world() {
+    let world = world_on(
+        test_map(&[
+            (Cell { q: -4, r: 0 }, Terrain::Island(IslandId(2))),
+            (Cell { q: 3, r: 0 }, Terrain::Island(IslandId(1))),
+        ]),
+        200,
+    );
+    let snapshot = SnapshotBuilder::new().build();
+
+    let candidates = with_context(&world, &snapshot, |ctx| {
+        let mut candidates = Vec::new();
+        ExplorationModule::evaluate(ctx, State::default(), &mut candidates);
+        candidates
+    });
+
+    assert_eq!(proposed_islands(&candidates), vec![IslandId(1), IslandId(2)]);
+}
+
+#[test]
+fn module_select_action_explores_the_island_of_the_state() {
+    let island = IslandId(1);
+    let world = world_on(test_map(&[(Cell { q: 1, r: 0 }, Terrain::Island(island))]), 200);
+    let snapshot = SnapshotBuilder::new().build();
+
+    let action = with_context(&world, &snapshot, |ctx| {
+        ExplorationModule::select_action(ctx, State::Explore { island: Some(island) })
+    });
+
+    assert_eq!(action, Action::Moor { island });
+}
+
+#[test]
+fn module_select_action_holds_for_the_states_it_cannot_play_yet() {
+    let island = IslandId(1);
+    let world = world_on(test_map(&[(Cell { q: 1, r: 0 }, Terrain::Island(island))]), 200);
+    let snapshot = SnapshotBuilder::new().build();
+    let states = [
+        State::Explore { island: None },
+        State::GatherClue { island },
+        State::ReachTreasure {
+            destination: Cell { q: 5, r: 0 },
+        },
+    ];
+
+    for state in states {
+        let action = with_context(&world, &snapshot, |ctx| ExplorationModule::select_action(ctx, state));
+
+        assert_eq!(action, Action::Hold, "state {state:?}");
+    }
+}
