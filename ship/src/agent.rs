@@ -184,6 +184,7 @@ impl ShipAgent {
             snapshot,
             report: &report,
             observations: &obs,
+            memory: &self.memory,
             trusted_treasure,
             deadline,
         };
