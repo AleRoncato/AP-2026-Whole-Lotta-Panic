@@ -284,19 +284,10 @@ pub(crate) enum RouteStep {
     Hold,
 }
 
-// TODO: once the message API is settled, consider computing this once in
-// `StaticWorld` (world.rs), next to the map, and passing its result to
-// `plan_route`. If `StaticWorld` does not end up holding it, keep it here.
-// See SharedCode-UniTn-AP-2026/Common_Code-AP_2026#85.
-
 /// Returns the cells of every island, grouped by island.
 ///
 /// It visits every cell of `map`, so it is meant to be called once per
 /// game, when the map arrives, and its result kept.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "The coordinator does not call the routing yet")
-)]
 pub(crate) fn island_footprints(map: &impl Map) -> HashMap<IslandId, Vec<Cell>> {
     let mut islands: HashMap<IslandId, Vec<Cell>> = HashMap::new();
 
