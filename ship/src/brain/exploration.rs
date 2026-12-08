@@ -4,7 +4,8 @@
 use crate::agent::Action;
 use crate::brain::state::State;
 use crate::brain::{DecisionContext, DecisionModule, StateEvaluation};
-use crate::routing::min_steps_to_island;
+use crate::routing::{NavGoal, RouteStatus, RouteStep, SearchParams, min_steps_to_island, plan_route};
+use crate::world::SeenShip;
 use geometry::Cell;
 use shared::IslandId;
 use std::collections::HashMap;
@@ -110,6 +111,47 @@ fn evaluate_explore(
             state: State::Explore { island: Some(id) },
             utility,
         });
+    }
+}
+
+// TODO: after a refused Moor, Explore proposes the same island again
+// and the ship retries forever. Needs the refusals from ShipMemory.
+/// Returns this round's action to explore `island`.
+///
+/// Plans one route to the island and returns its first step, also
+/// when the search ran out of budget and the route is partial: a move
+/// or a hold. Once the ship is next to the island it returns `Moor`.
+/// If no route is found, it holds and plans again in the next round.
+fn select_action_explore(
+    ctx: &DecisionContext<'_>,
+    islands: &HashMap<IslandId, Vec<Cell>>,
+    island: IslandId,
+) -> Action {
+    // Visible ships block their cells only now: the routing lets us
+    // enter them from the next round, when they may have moved.
+    let occupied: Vec<Cell> = ctx.snapshot.visible_ships().iter().map(SeenShip::position).collect();
+
+    // No rock hits: one search for now. Weighing a rock needs a
+    // second search with rock hits allowed, to compare the two.
+    let params = SearchParams::from_world(ctx.world, ctx.snapshot, false);
+
+    let route = plan_route(
+        ctx.world.map(),
+        islands,
+        ctx.snapshot.me().position(),
+        NavGoal::ReachIsland(island),
+        &occupied,
+        params,
+    );
+
+    match route.steps.first() {
+        Some(RouteStep::Move(cell)) => Action::Move { to: *cell },
+        // Next to the island: `Explore` moors by itself, so the ship can play
+        // without `GatherClue`. `GatherClue` will take over once it exists.
+        None if route.status == RouteStatus::ReachedGoal => Action::Moor { island },
+        // A planned wait for the wind, no route before the round cap, or a
+        // partial plan that found no closer cell.
+        Some(RouteStep::Hold) | None => Action::Hold,
     }
 }
 
