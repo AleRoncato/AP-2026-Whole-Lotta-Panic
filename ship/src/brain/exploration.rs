@@ -23,15 +23,29 @@ const RISK_PER_ENEMY: i32 = 5;
 const MAX_FACTOR: i32 = 10;
 
 /// Decision module for the `Explore`, `GatherClue` and `ReachTreasure` states.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
 pub(crate) struct ExplorationModule;
 
 impl DecisionModule for ExplorationModule {
-    fn evaluate(ctx: &DecisionContext<'_>, current: State, candidates: &mut Vec<StateEvaluation>) {
-        todo!()
+    /// Proposes the exploration states worth pursuing this round.
+    ///
+    /// For now, only `Explore`, one candidate per island
+    /// (see [`evaluate_explore`]).
+    fn evaluate(ctx: &DecisionContext<'_>, _current: State, candidates: &mut Vec<StateEvaluation>) {
+        evaluate_explore(ctx, ctx.world.islands(), candidates);
     }
 
+    /// Returns this round's action for an exploration state.
+    ///
+    /// Holds for the states not written yet (`GatherClue`,
+    /// `ReachTreasure`) and for `Explore` without an island.
     fn select_action(ctx: &DecisionContext<'_>, state: State) -> Action {
-        todo!()
+        match state {
+            State::Explore { island: Some(id) } => select_action_explore(ctx, ctx.world.islands(), id),
+            // `GatherClue` and `ReachTreasure` are not written yet, and
+            // `Explore` without an island has no target.
+            _ => Action::Hold,
+        }
     }
 }
 
@@ -46,6 +60,7 @@ impl DecisionModule for ExplorationModule {
 /// 0 to 10: `B` is a fixed benefit, `C` grows with the steps to the island
 /// compared with the rounds left, `R` grows with the enemies visible
 /// within bombard range of the island. The utility may be negative.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
 fn evaluate_explore(
     ctx: &DecisionContext<'_>,
     islands: &HashMap<IslandId, Vec<Cell>>,
@@ -122,6 +137,7 @@ fn evaluate_explore(
 /// when the search ran out of budget and the route is partial: a move
 /// or a hold. Once the ship is next to the island it returns `Moor`.
 /// If no route is found, it holds and plans again in the next round.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
 fn select_action_explore(
     ctx: &DecisionContext<'_>,
     islands: &HashMap<IslandId, Vec<Cell>>,
