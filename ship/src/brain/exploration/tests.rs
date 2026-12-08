@@ -1,5 +1,6 @@
 use super::*;
 use crate::diplomacy::DiplomaticReport;
+use crate::memory::ShipMemory;
 use crate::routing::{NavigationPlan, island_footprints};
 use crate::world::test_support::SnapshotBuilder;
 use crate::world::{GameSnapshot, StaticWorld};
@@ -60,11 +61,13 @@ fn evaluate(
     islands: &HashMap<IslandId, Vec<Cell>>,
 ) -> Vec<StateEvaluation> {
     let report = DiplomaticReport::default();
+    let memory = ShipMemory::new();
     let ctx = DecisionContext {
         world,
         snapshot,
         report: &report,
         observations: &[],
+        memory: &memory,
         trusted_treasure: None,
         deadline: Instant::now() + Duration::from_secs(1),
     };
@@ -80,11 +83,13 @@ fn evaluate(
 fn explore_action(world: &StaticWorld, snapshot: &GameSnapshot, island: IslandId) -> Action {
     let islands = island_footprints(world.map());
     let report = DiplomaticReport::default();
+    let memory = ShipMemory::new();
     let ctx = DecisionContext {
         world,
         snapshot,
         report: &report,
         observations: &[],
+        memory: &memory,
         trusted_treasure: None,
         deadline: Instant::now() + Duration::from_secs(1),
     };
