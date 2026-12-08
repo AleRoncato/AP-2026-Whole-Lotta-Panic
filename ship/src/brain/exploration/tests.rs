@@ -1,10 +1,12 @@
 use super::*;
 use crate::diplomacy::DiplomaticReport;
+use crate::routing::{NavigationPlan, island_footprints};
 use crate::world::test_support::SnapshotBuilder;
 use crate::world::{GameSnapshot, StaticWorld};
-use geometry::{DefaultMap, Terrain};
-use shared::{Params, Round, ShipId};
+use geometry::{DefaultMap, Direction, Terrain};
+use shared::{Params, Round, Seed, ShipId};
 use std::time::{Duration, Instant};
+use wind::wind_at;
 
 const MY_ID: ShipId = ShipId(0);
 const ALLY: ShipId = ShipId(2);
@@ -13,17 +15,37 @@ const OTHER_ENEMY: ShipId = ShipId(4);
 const THIRD_ENEMY: ShipId = ShipId(5);
 const BOMBARD_RANGE: u32 = 2;
 const ORIGIN: Cell = Cell { q: 0, r: 0 };
+const SEED: Seed = 0;
 
-/// World where we are `MY_ID`, with the given round cap and `BOMBARD_RANGE`.
-/// `evaluate_explore` does not read the map, so an open sea is enough.
-fn test_world(round_cap: Round) -> StaticWorld {
-    let map =
-        DefaultMap::try_new(12, ORIGIN.disc(12).map(|cell| (cell, Terrain::Clear))).expect("test map should be valid");
+/// Map of radius 12: clear water everywhere except the cells listed in
+/// `special`, which take the given terrain.
+fn test_map(special: &[(Cell, Terrain)]) -> DefaultMap {
+    DefaultMap::try_new(
+        12,
+        ORIGIN.disc(12).map(|cell| {
+            let terrain = special
+                .iter()
+                .find(|(special_cell, _)| *special_cell == cell)
+                .map_or(Terrain::Clear, |(_, terrain)| *terrain);
+            (cell, terrain)
+        }),
+    )
+    .expect("test map should be valid")
+}
+
+/// World on `map` where we are `MY_ID`, with the given round cap,
+/// `BOMBARD_RANGE` and `SEED`.
+fn world_on(map: DefaultMap, round_cap: Round) -> StaticWorld {
     let params = Params::default()
         .with_round_cap(round_cap)
         .with_bombard_range(BOMBARD_RANGE);
 
-    StaticWorld::new(MY_ID, ShipId::ALL.to_vec(), params, map, 0)
+    StaticWorld::new(MY_ID, ShipId::ALL.to_vec(), params, map, SEED)
+}
+
+/// World on an open sea. `evaluate_explore` does not read the map.
+fn test_world(round_cap: Round) -> StaticWorld {
+    world_on(test_map(&[]), round_cap)
 }
 
 /// Islands made of the given cells, keyed by id.
@@ -51,6 +73,36 @@ fn evaluate(
     evaluate_explore(&ctx, islands, &mut candidates);
 
     candidates
+}
+
+/// Runs `select_action_explore` towards `island`, with the islands of the
+/// world's map.
+fn explore_action(world: &StaticWorld, snapshot: &GameSnapshot, island: IslandId) -> Action {
+    let islands = island_footprints(world.map());
+    let report = DiplomaticReport::default();
+    let ctx = DecisionContext {
+        world,
+        snapshot,
+        report: &report,
+        observations: &[],
+        trusted_treasure: None,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+
+    select_action_explore(&ctx, &islands, island)
+}
+
+/// The plan the routing makes for `select_action_explore`, to check that
+/// a test sets up the case it means to.
+fn explore_plan(world: &StaticWorld, snapshot: &GameSnapshot, island: IslandId) -> NavigationPlan {
+    plan_route(
+        world.map(),
+        &island_footprints(world.map()),
+        snapshot.me().position(),
+        NavGoal::ReachIsland(island),
+        &[],
+        SearchParams::from_world(world, snapshot, false),
+    )
 }
 
 /// The islands proposed for `Explore`, in the order they were pushed.
@@ -253,4 +305,96 @@ fn risk_is_capped_and_utility_may_be_negative() {
         utility_of(&evaluate(&world, &three_enemies, &islands), 1),
         utility_of(&evaluate(&world, &two_enemies, &islands), 1),
     );
+}
+
+#[test]
+fn explore_moors_once_next_to_the_island() {
+    let island = IslandId(1);
+    let world = world_on(test_map(&[(Cell { q: 1, r: 0 }, Terrain::Island(island))]), 200);
+    let snapshot = SnapshotBuilder::new().build();
+
+    assert_eq!(explore_action(&world, &snapshot, island), Action::Moor { island });
+}
+
+#[test]
+fn explore_moves_along_the_route_to_a_far_island() {
+    let island = IslandId(1);
+    let world = world_on(test_map(&[(Cell { q: 6, r: 0 }, Terrain::Island(island))]), 200);
+    let snapshot = SnapshotBuilder::new().build();
+    let Some(&RouteStep::Move(first)) = explore_plan(&world, &snapshot, island).steps.first() else {
+        panic!("the route should start with a move");
+    };
+
+    assert_eq!(explore_action(&world, &snapshot, island), Action::Move { to: first });
+    assert!(ORIGIN.neighbours().contains(&first));
+}
+
+#[test]
+fn explore_holds_if_the_island_cannot_be_reached_before_the_round_cap() {
+    // Three rounds to act, nine steps to the island.
+    let island = IslandId(1);
+    let world = world_on(test_map(&[(Cell { q: 10, r: 0 }, Terrain::Island(island))]), 3);
+    let snapshot = SnapshotBuilder::new().round(1).build();
+
+    assert_eq!(
+        explore_plan(&world, &snapshot, island).status,
+        RouteStatus::NoRouteWithinHorizon
+    );
+    assert_eq!(explore_action(&world, &snapshot, island), Action::Hold);
+}
+
+#[test]
+fn explore_holds_while_the_wind_shuts_the_only_way_out() {
+    // Rocks all around the start except upwind, where the island lies two
+    // cells away: the ship has to wait for the wind to turn.
+    let wind = wind_at(SEED, 1);
+    let upwind = [
+        Direction::East,
+        Direction::NorthEast,
+        Direction::NorthWest,
+        Direction::West,
+        Direction::SouthWest,
+        Direction::SouthEast,
+    ]
+    .into_iter()
+    .find(|direction| direction.relative_angle(wind) == 3)
+    .expect("a direction against the wind should always exist");
+    let way_out = ORIGIN.neighbour(upwind);
+    let island = IslandId(1);
+    let mut special: Vec<(Cell, Terrain)> = ORIGIN
+        .neighbours()
+        .into_iter()
+        .filter(|&cell| cell != way_out)
+        .map(|cell| (cell, Terrain::Rock))
+        .collect();
+    special.push((way_out.neighbour(upwind), Terrain::Island(island)));
+    let world = world_on(test_map(&special), 200);
+    let snapshot = SnapshotBuilder::new().round(1).build();
+    let plan = explore_plan(&world, &snapshot, island);
+
+    assert_eq!(plan.status, RouteStatus::ReachedGoal);
+    assert_eq!(plan.steps.first(), Some(&RouteStep::Hold));
+    assert_eq!(explore_action(&world, &snapshot, island), Action::Hold);
+}
+
+#[test]
+fn explore_does_not_enter_a_cell_taken_by_a_visible_ship() {
+    // The only way out of the start lies downwind, so the wind leaves it
+    // open, but an enemy is there: the ship waits instead of moving in.
+    let downwind = wind_at(SEED, 1);
+    let way_out = ORIGIN.neighbour(downwind);
+    let island = IslandId(1);
+    let mut special: Vec<(Cell, Terrain)> = ORIGIN
+        .neighbours()
+        .into_iter()
+        .filter(|&cell| cell != way_out)
+        .map(|cell| (cell, Terrain::Rock))
+        .collect();
+    special.push((way_out.neighbour(downwind).neighbour(downwind), Terrain::Island(island)));
+    let world = world_on(test_map(&special), 200);
+    let free = SnapshotBuilder::new().build();
+    let taken = SnapshotBuilder::new().add_visible_ship(ENEMY, way_out).build();
+
+    assert_eq!(explore_action(&world, &free, island), Action::Move { to: way_out });
+    assert_eq!(explore_action(&world, &taken, island), Action::Hold);
 }
