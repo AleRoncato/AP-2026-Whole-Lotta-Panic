@@ -198,7 +198,7 @@ dependencies = [
 [[package]]
 name = "ap-2026-common-code-clues"
 version = "0.1.0"
-source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=940ae812debc50841638c35f149efcbef7619202#940ae812debc50841638c35f149efcbef7619202"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
 dependencies = [
  "ap-2026-common-code-geometry",
 ]
@@ -206,7 +206,7 @@ dependencies = [
 [[package]]
 name = "ap-2026-common-code-geometry"
 version = "0.1.0"
-source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=940ae812debc50841638c35f149efcbef7619202#940ae812debc50841638c35f149efcbef7619202"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
 dependencies = [
  "ap-2026-common-code-shared",
  "thiserror 2.0.21",
@@ -215,7 +215,7 @@ dependencies = [
 [[package]]
 name = "ap-2026-common-code-islandtrait"
 version = "0.1.0"
-source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=940ae812debc50841638c35f149efcbef7619202#940ae812debc50841638c35f149efcbef7619202"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
 dependencies = [
  "ap-2026-common-code-clues",
  "ap-2026-common-code-shared",
@@ -224,12 +224,23 @@ dependencies = [
 [[package]]
 name = "ap-2026-common-code-shared"
 version = "0.1.0"
-source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=940ae812debc50841638c35f149efcbef7619202#940ae812debc50841638c35f149efcbef7619202"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
+
+[[package]]
+name = "ap-2026-common-code-views"
+version = "0.1.0"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
+dependencies = [
+ "ap-2026-common-code-clues",
+ "ap-2026-common-code-geometry",
+ "ap-2026-common-code-islandtrait",
+ "ap-2026-common-code-shared",
+]
 
 [[package]]
 name = "ap-2026-common-code-wind"
 version = "0.1.0"
-source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=940ae812debc50841638c35f149efcbef7619202#940ae812debc50841638c35f149efcbef7619202"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
 dependencies = [
  "ap-2026-common-code-geometry",
  "ap-2026-common-code-shared",
@@ -3056,6 +3067,7 @@ dependencies = [
  "ap-2026-common-code-geometry",
  "ap-2026-common-code-islandtrait",
  "ap-2026-common-code-shared",
+ "ap-2026-common-code-views",
  "ap-2026-common-code-wind",
  "crossbeam-channel",
  "proptest",

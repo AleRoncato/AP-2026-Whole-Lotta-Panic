@@ -7,14 +7,18 @@
 #![expect(dead_code)]
 
 use crate::{
-    mock_messages_crate::{Delivered, Event, ShipView, Welcome},
+    mock_messages_crate::{Delivered, Welcome},
     routing::island_footprints,
 };
 use clue::Clue;
-use geometry::{Cell, DefaultMap, Direction};
-use islandtrait::island::{HistoryResponse, RepairHullResponse};
+use geometry::{Cell, DefaultMap, Direction, Map, Terrain, visible};
+use islandtrait::island::{HistoryResponse, IslandResponse, RepairHullResponse};
 use shared::{IslandId, Params, Round, Seed, ShipId};
 use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
+use views::Event;
+use views::ShipStatus;
+use wind::wind_at;
 
 /// What the Ship learns from `Welcome` at the start of a game: its own
 /// id, the ships in the game, the parameters, the map and the weather
@@ -107,10 +111,11 @@ pub(crate) fn adapt_welcome(welcome: Welcome) -> StaticWorld {
     )
 }
 
-/// Turns the events and the letters of a `RoundResult` into observations.
+/// Converts official round events and delivered messages into
+/// internal observations consumed by the Ship subsystems.
 ///
-/// Events take `round`; letters keep the round they carry.
-/// Temporary: `Event` and `Delivered` are mock types.
+/// Events that cannot be translated into meaningful observations
+/// are skipped. Delivered messages retain their original round.
 pub(crate) fn adapt_round_result(
     round: Round,
     events: Vec<Event>,
@@ -119,10 +124,7 @@ pub(crate) fn adapt_round_result(
 ) -> Vec<Observation> {
     let mut observations: Vec<Observation> = events
         .into_iter()
-        .map(|event| Observation {
-            round,
-            observation_event: event,
-        })
+        .filter_map(|event| adapt_event(event, round, my_id))
         .collect();
 
     observations.extend(inbox.into_iter().map(|message| Observation {
@@ -139,18 +141,191 @@ pub(crate) fn adapt_round_result(
     observations
 }
 
-/// Builds the [`GameSnapshot`] of a `RoundOpen` message.
-///
-/// Temporary: `ShipView` is a mock type.
-pub(crate) fn adapt_round_open(round: Round, deadline_ms: u32, view: ShipView) -> GameSnapshot {
-    GameSnapshot::new(
+/// Collects islands visible from the ship or its ally.
+fn collect_visible_islands(world: &StaticWorld, position: Cell, ally_position: Option<Cell>) -> Vec<IslandId> {
+    let mut islands = BTreeSet::new();
+    let range = world.params().vision_range;
+
+    for origin in std::iter::once(position).chain(ally_position) {
+        for cell in origin.disc(range) {
+            if let Some(Terrain::Island(id)) = world.map().terrain(cell) {
+                if visible(world.map(), origin, cell, range) {
+                    islands.insert(id);
+                }
+            }
+        }
+    }
+
+    islands.into_iter().collect()
+}
+
+/// Converts an official ship view into the internal world model.
+/// Returns None if the ship has sunk.
+/// Mooring identity and island visibility must be resolved separately.
+/// Converts an official ship view into the internal round snapshot.
+/// Returns None if the ship has sunk.
+pub(crate) fn adapt_round_open(
+    round: Round,
+    deadline_ms: u32,
+    view: views::ShipView,
+    world: &StaticWorld,
+    known_mooring: Option<IslandId>,
+) -> Option<GameSnapshot> {
+    let ShipStatus::Afloat {
+        position,
+        hull,
+        moored,
+        ally,
+        owned_clues,
+    } = view.ship_status
+    else {
+        return None;
+    };
+
+    let ally_position = ally.and_then(|id| *view.ship_position.get(id));
+
+    let visible_islands = collect_visible_islands(world, position, ally_position);
+
+    let visible_ships = view
+        .ship_position
+        .iter()
+        .filter_map(|(id, cell)| {
+            if id == world.id() {
+                return None;
+            }
+
+            (*cell).map(|position| SeenShip { id, position })
+        })
+        .collect();
+
+    let me = OwnState {
+        position,
+        hull,
+        ally,
+        moored,
+        moored_at: if moored { known_mooring } else { None },
+        owned_clues,
+    };
+
+    Some(GameSnapshot::new(
         round,
         deadline_ms,
-        view.me,
-        view.visible_ships,
-        view.visible_islands,
-        view.wind,
-    )
+        me,
+        visible_ships,
+        visible_islands,
+        wind_at(world.weather_seed(), round),
+    ))
+}
+
+/// Converts an official protocol event into an internal observation.
+///
+/// Assumes that the Admiralty has already filtered events according
+/// to the receiving ship's visibility and information permissions.
+fn adapt_event(event: views::Event, round: Round, my_id: ShipId) -> Option<Observation> {
+    let observation_event = match event {
+        // Diplomacy
+        views::Event::AllianceFormed { proposer, accepter } => {
+            ObservationEvent::Diplomacy(DiplomacyEvent::AllianceFormed {
+                first: proposer,
+                second: accepter,
+            })
+        }
+
+        views::Event::AllianceBroken { by, with } => ObservationEvent::Diplomacy(DiplomacyEvent::AllianceBroken {
+            first: by,
+            second: with,
+        }),
+
+        // Treasure
+        views::Event::Declared { ship, cell } => ObservationEvent::Treasure(TreasureEvent::Declared {
+            declaring_ship: ship,
+            declared_cell: cell,
+        }),
+
+        // Combat
+        views::Event::Sunk { ship, by } => {
+            let cause = match by {
+                Some(attacker) => CauseOfSinking::Bombardment { attacker },
+                None => CauseOfSinking::RockStruck,
+            };
+
+            ObservationEvent::Combat(CombatEvent::Sunk { ship, cause })
+        }
+
+        views::Event::Fired { by, target } => {
+            if target == my_id {
+                ObservationEvent::Combat(CombatEvent::ShotAtUs { attacker: by })
+            } else if by != my_id {
+                ObservationEvent::Combat(CombatEvent::BombardmentObserved {
+                    attacker: by,
+                    victim: target,
+                    outcome: ObservedResult::Unknown,
+                })
+            } else {
+                // Our own shot is handled by Hit or Missed.
+                return None;
+            }
+        }
+
+        views::Event::Hit { target, hull_left } => {
+            let outcome = if hull_left == 0 {
+                ShotOutcome::Kill
+            } else {
+                ShotOutcome::Hit {
+                    enemy_hull_hp: hull_left,
+                }
+            };
+
+            ObservationEvent::Combat(CombatEvent::ShotResult { target, outcome })
+        }
+
+        views::Event::Missed { target } => ObservationEvent::Combat(CombatEvent::ShotResult {
+            target,
+            outcome: ShotOutcome::Miss,
+        }),
+
+        views::Event::Inherited { from, clues } => ObservationEvent::Combat(CombatEvent::CluesInheritedThroughKill {
+            from,
+            clues: clues.into_iter().collect(),
+        }),
+
+        // Navigation
+        views::Event::StruckRock { ship } => {
+            ObservationEvent::Navigation(NavigationEvent::RockStruck { ship, sunk: None })
+        }
+
+        // Island services
+        views::Event::Moored { island } => ObservationEvent::Island(IslandEvent::Moored { ship: my_id, island }),
+
+        views::Event::Repaired { island, hull } => {
+            ObservationEvent::Island(IslandEvent::RepairService { island, hull })
+        }
+
+        views::Event::Visitors { island, visits } => {
+            ObservationEvent::Island(IslandEvent::HistoryService { island, visits })
+        }
+
+        views::Event::Answered { island, answer } => {
+            let island_event = match answer {
+                IslandResponse::Respond(clue) => IslandEvent::ClueReceived { island, clue },
+
+                IslandResponse::Refused => IslandEvent::ClueRefused { island },
+
+                IslandResponse::Wait(rounds) => IslandEvent::WaitingForClue { island, rounds },
+
+                IslandResponse::NothingMore => IslandEvent::IslandOffersNothingMore { island },
+
+                _ => return None,
+            };
+
+            ObservationEvent::Island(island_event)
+        }
+    };
+
+    Some(Observation {
+        round,
+        observation_event,
+    })
 }
 
 /// Information currently visible to our Ship in a single round.
@@ -238,8 +413,9 @@ pub(crate) struct OwnState {
     position: Cell,
     hull: u32,
     ally: Option<ShipId>,
+    moored: bool,
     moored_at: Option<IslandId>,
-    // TODO: Add owned clues when the ShipView contract is available.
+    owned_clues: BTreeSet<Clue>,
 }
 
 impl OwnState {
@@ -261,6 +437,15 @@ impl OwnState {
     /// Returns the island our Ship is moored at, if any.
     pub(crate) fn moored_at(&self) -> Option<IslandId> {
         self.moored_at
+    }
+
+    /// Returns the clues currently held by our ship.
+    pub(crate) fn owned_clues(&self) -> &BTreeSet<Clue> {
+        &self.owned_clues
+    }
+
+    pub(crate) fn is_moored(&self) -> bool {
+        self.moored
     }
 }
 
@@ -308,7 +493,7 @@ pub(crate) enum ObservationEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SystemEvent {
     /// Our last action was rejected; the reason is not carried.
-    ActionRejected,
+    ActionRejected { reason: views::Rejection },
     /// The game is over for our Ship.
     GameOver,
 }
@@ -342,14 +527,11 @@ pub(crate) enum IslandEvent {
     /// The island has nothing more to give us: we hold its full Clue.
     IslandOffersNothingMore { island: IslandId },
     /// The island's repair service answered.
-    RepairService {
-        hp_gained: RepairHullResponse,
-        island: IslandId,
-    },
+    RepairService { island: IslandId, hull: u32 },
     /// The island's history service answered.
     HistoryService {
         island: IslandId,
-        response: HistoryResponse,
+        visits: BTreeMap<ShipId, Vec<Round>>,
     },
 }
 
@@ -375,7 +557,7 @@ pub(crate) enum NavigationEvent {
         to: Option<Cell>,
     },
     /// `ship` struck a rock; `sunk` if it sank there.
-    RockStruck { ship: ShipId, sunk: bool },
+    RockStruck { ship: ShipId, sunk: Option<bool> },
 }
 
 /// Alliances between ships.
@@ -460,7 +642,9 @@ pub(crate) mod test_support {
                     position: Cell { q: 0, r: 0 },
                     hull: 6,
                     ally: None,
+                    moored: false,
                     moored_at: None,
+                    owned_clues: Default::default(),
                 },
                 visible_ships: Vec::new(),
                 visible_islands: Vec::new(),
@@ -500,6 +684,7 @@ pub(crate) mod test_support {
         }
 
         pub(crate) fn moored_at(mut self, island: Option<IslandId>) -> Self {
+            self.me.moored = island.is_some();
             self.me.moored_at = island;
             self
         }
@@ -563,7 +748,9 @@ mod tests {
                 position: Cell { q: 0, r: 0 },
                 hull: 100,
                 ally: None,
+                moored: false,
                 moored_at: None,
+                owned_clues: Default::default(),
             },
             visible_ships,
             visible_islands,
@@ -761,14 +948,18 @@ mod tests {
     fn observation_contains_correct_event() {
         let obs = Observation {
             round: 10,
-            observation_event: ObservationEvent::System(SystemEvent::ActionRejected),
+            observation_event: ObservationEvent::System(SystemEvent::ActionRejected {
+                reason: views::Rejection::NotANeighbour,
+            }),
         };
 
         assert_eq!(obs.round, 10);
 
         assert!(matches!(
             obs.observation_event,
-            ObservationEvent::System(SystemEvent::ActionRejected)
+            ObservationEvent::System(SystemEvent::ActionRejected {
+                reason: views::Rejection::NotANeighbour,
+            })
         ));
     }
 
@@ -797,6 +988,168 @@ mod tests {
         };
 
         assert_ne!(obs1, obs2);
+    }
+
+    #[test]
+    fn adapter_combat_events() {
+        let me = ShipId(1);
+        let enemy = ShipId(2);
+        let other = ShipId(3);
+
+        let cases = [
+            (
+                Event::Fired { by: enemy, target: me },
+                CombatEvent::ShotAtUs { attacker: enemy },
+            ),
+            (
+                Event::Fired {
+                    by: enemy,
+                    target: other,
+                },
+                CombatEvent::BombardmentObserved {
+                    attacker: enemy,
+                    victim: other,
+                    outcome: ObservedResult::Unknown,
+                },
+            ),
+            (
+                Event::Hit {
+                    target: enemy,
+                    hull_left: 3,
+                },
+                CombatEvent::ShotResult {
+                    target: enemy,
+                    outcome: ShotOutcome::Hit { enemy_hull_hp: 3 },
+                },
+            ),
+            (
+                Event::Hit {
+                    target: enemy,
+                    hull_left: 0,
+                },
+                CombatEvent::ShotResult {
+                    target: enemy,
+                    outcome: ShotOutcome::Kill,
+                },
+            ),
+            (
+                Event::Missed { target: enemy },
+                CombatEvent::ShotResult {
+                    target: enemy,
+                    outcome: ShotOutcome::Miss,
+                },
+            ),
+            (
+                Event::Sunk { ship: enemy, by: None },
+                CombatEvent::Sunk {
+                    ship: enemy,
+                    cause: CauseOfSinking::RockStruck,
+                },
+            ),
+            (
+                Event::Sunk {
+                    ship: enemy,
+                    by: Some(me),
+                },
+                CombatEvent::Sunk {
+                    ship: enemy,
+                    cause: CauseOfSinking::Bombardment { attacker: me },
+                },
+            ),
+        ];
+
+        for (event, expected) in cases {
+            let obs = adapt_event(event, 10, me).unwrap();
+
+            assert_eq!(obs.round, 10);
+            assert_eq!(obs.observation_event, ObservationEvent::Combat(expected));
+        }
+
+        // Our own Fired event must not duplicate Hit/Missed.
+        assert!(adapt_event(Event::Fired { by: me, target: enemy }, 10, me,).is_none());
+    }
+    #[test]
+    fn adapter_island_responses() {
+        let me = ShipId(1);
+        let island = IslandId(1);
+
+        let clue = Clue::Within {
+            centre: Cell { q: 0, r: 0 },
+            radius: 2,
+        };
+
+        let cases = [
+            (
+                IslandResponse::Respond(clue),
+                IslandEvent::ClueReceived { island, clue },
+            ),
+            (IslandResponse::Refused, IslandEvent::ClueRefused { island }),
+            (
+                IslandResponse::Wait(3),
+                IslandEvent::WaitingForClue { rounds: 3, island },
+            ),
+            (
+                IslandResponse::NothingMore,
+                IslandEvent::IslandOffersNothingMore { island },
+            ),
+        ];
+
+        for (answer, expected) in cases {
+            let obs = adapt_event(Event::Answered { island, answer }, 10, me).unwrap();
+
+            assert_eq!(obs.round, 10);
+            assert_eq!(obs.observation_event, ObservationEvent::Island(expected));
+        }
+    }
+    #[test]
+    fn adapter_rock_collision_does_not_assume_sinking() {
+        let ship = ShipId(2);
+
+        let obs = adapt_event(Event::StruckRock { ship }, 10, ShipId(1)).unwrap();
+
+        assert_eq!(
+            obs.observation_event,
+            ObservationEvent::Navigation(NavigationEvent::RockStruck { ship, sunk: None },)
+        );
+    }
+
+    #[test]
+    fn adapter_preserves_delivered_message_round() {
+        let me = ShipId(1);
+        let sender = ShipId(2);
+
+        let inbox = vec![Delivered {
+            round: 3,
+            from: sender,
+            clues: Vec::new(),
+            text: String::from("Alliance?"),
+        }];
+
+        let observations = adapt_round_result(5, vec![Event::Moored { island: IslandId(1) }], inbox, me);
+
+        assert_eq!(observations.len(), 2);
+
+        assert_eq!(observations[0].round, 5);
+        assert_eq!(
+            observations[0].observation_event,
+            ObservationEvent::Island(IslandEvent::Moored {
+                ship: me,
+                island: IslandId(1),
+            })
+        );
+
+        assert_eq!(observations[1].round, 3);
+
+        assert_eq!(
+            observations[1].observation_event,
+            ObservationEvent::Communication(CommunicationEvent::MessageReceived {
+                sender,
+                receiver: me,
+                content: String::from("Alliance?"),
+                clues: Vec::new(),
+                round: 3,
+            },)
+        );
     }
 }
 #[cfg(test)]
