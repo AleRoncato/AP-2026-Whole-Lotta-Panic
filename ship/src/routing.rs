@@ -79,11 +79,7 @@ impl NavGoal {
     fn estimate(self, island_cells: &[Cell], cell: Cell) -> u32 {
         match self {
             Self::ReachCell(target) => cell.distance(target),
-            Self::ReachIsland(_) => island_cells
-                .iter()
-                .map(|&island| island.distance(cell))
-                .min()
-                .map_or(0, |min| min.saturating_sub(1)),
+            Self::ReachIsland(_) => min_steps_to_island(island_cells, cell).unwrap_or(0),
             Self::Approach { target, within } => cell.distance(target).saturating_sub(within),
             Self::Flee { from, at_least } => at_least.saturating_sub(cell.distance(from)),
         }
@@ -288,19 +284,10 @@ pub(crate) enum RouteStep {
     Hold,
 }
 
-// TODO: once the message API is settled, consider computing this once in
-// `StaticWorld` (world.rs), next to the map, and passing its result to
-// `plan_route`. If `StaticWorld` does not end up holding it, keep it here.
-// See SharedCode-UniTn-AP-2026/Common_Code-AP_2026#85.
-
 /// Returns the cells of every island, grouped by island.
 ///
 /// It visits every cell of `map`, so it is meant to be called once per
 /// game, when the map arrives, and its result kept.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "The coordinator does not call the routing yet")
-)]
 pub(crate) fn island_footprints(map: &impl Map) -> HashMap<IslandId, Vec<Cell>> {
     let mut islands: HashMap<IslandId, Vec<Cell>> = HashMap::new();
 
@@ -315,6 +302,20 @@ pub(crate) fn island_footprints(map: &impl Map) -> HashMap<IslandId, Vec<Cell>> 
     }
 
     islands
+}
+
+/// Returns a lower bound on the steps needed to reach a water cell next
+/// to the island made of `island_cells`, starting from `cell`.
+///
+/// This is the distance to the closest island cell minus one. It ignores
+/// wind, rocks and ships, so the real route may take longer.
+/// Returns `None` if `island_cells` is empty.
+pub(crate) fn min_steps_to_island(island_cells: &[Cell], cell: Cell) -> Option<u32> {
+    island_cells
+        .iter()
+        .map(|&island| island.distance(cell))
+        .min()
+        .map(|min| min.saturating_sub(1))
 }
 
 #[cfg(test)]

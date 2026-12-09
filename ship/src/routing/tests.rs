@@ -1354,6 +1354,52 @@ fn island_footprints_of_open_sea_is_empty() {
     assert!(island_footprints(&test_map(&[])).is_empty());
 }
 
+#[test]
+fn min_steps_to_island_without_cells_is_none() {
+    assert_eq!(min_steps_to_island(&[], Cell { q: 0, r: 0 }), None);
+}
+
+#[test]
+fn min_steps_to_island_is_zero_next_to_the_island() {
+    let island = Cell { q: 0, r: 0 };
+
+    for direction in DIRECTIONS {
+        let cell = island.neighbour(direction);
+        assert_eq!(min_steps_to_island(&[island], cell), Some(0), "{cell:?}");
+    }
+}
+
+#[test]
+fn min_steps_to_island_does_not_underflow_on_the_island() {
+    let island = Cell { q: 0, r: 0 };
+
+    assert_eq!(min_steps_to_island(&[island], island), Some(0));
+}
+
+#[test]
+fn min_steps_to_island_is_the_distance_minus_one() {
+    let island = Cell { q: 0, r: 0 };
+
+    // 5 cells from the island: 4 steps reach the water cell next to it.
+    assert_eq!(min_steps_to_island(&[island], Cell { q: 5, r: 0 }), Some(4));
+    assert_eq!(min_steps_to_island(&[island], Cell { q: -3, r: 3 }), Some(2));
+}
+
+#[test]
+fn min_steps_to_island_uses_the_closest_island_cell() {
+    // A long island: its closest cell is 2 cells from `cell`,
+    // its farthest one 6 cells away.
+    let island = [Cell { q: 0, r: 0 }, Cell { q: 1, r: 0 }, Cell { q: 4, r: 0 }];
+    let cell = Cell { q: 6, r: 0 };
+
+    assert_eq!(min_steps_to_island(&island, cell), Some(1));
+
+    // The order of the cells does not matter.
+    let mut reversed = island;
+    reversed.reverse();
+    assert_eq!(min_steps_to_island(&reversed, cell), Some(1));
+}
+
 /// One goal of each kind, all reachable on `test_map(&ISLANDS)` from the origin.
 fn sample_goals() -> [NavGoal; 4] {
     [

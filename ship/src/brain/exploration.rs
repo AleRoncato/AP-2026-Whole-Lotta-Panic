@@ -1,15 +1,255 @@
+//! Decisions about gathering Clues and winning: the `Explore`, `GatherClue`
+//! and `ReachTreasure` states.
+
 use crate::agent::Action;
 use crate::brain::state::State;
 use crate::brain::{DecisionContext, DecisionModule, StateEvaluation};
+use crate::memory::IslandStats;
+use crate::routing::{NavGoal, RouteStatus, RouteStep, SearchParams, min_steps_to_island, plan_route};
+use crate::world::SeenShip;
+use geometry::Cell;
+use shared::{IslandId, Round};
+use std::collections::HashMap;
 
+// Benefits of exploring an island, on the 0-10 scale, by what we know
+// of it (see `IslandStatus`). Placeholders until we agree on them.
+
+/// The island never gave us anything: it may hold a whole new Clue.
+const BENEFIT_UNVISITED: i32 = 8;
+/// The island gave us a Clue: going back may only make it stronger.
+const BENEFIT_CLUE_RECEIVED: i32 = 4;
+/// The island refused us a Clue recently: it may refuse again.
+const BENEFIT_REFUSED: i32 = 2;
+
+// Weights of benefit, cost and risk. They are placeholders until
+// we agree on them.
+const W_BENEFIT: i32 = 2;
+const W_COST: i32 = 1;
+const W_RISK: i32 = 2;
+const RISK_PER_ENEMY: i32 = 5;
+const MAX_FACTOR: i32 = 10;
+
+/// Rounds a refusal counts as recent: the island is skipped after a
+/// refused `Moor`, and worth less after a refused Clue. A placeholder.
+const REFUSAL_COOLDOWN: Round = 10;
+
+/// What we know of an island, as far as exploring it is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IslandStatus {
+    /// It never answered us: no stats, or only a wait we did not finish.
+    Unvisited,
+    /// It has nothing more to offer.
+    Exhausted,
+    /// It recently refused our `Moor`.
+    MoorRejected,
+    /// It recently refused us a Clue.
+    ClueRefused,
+    /// It gave us a Clue. We cannot tell if it is the full one: we know
+    /// that only once the island says it has nothing more (`Exhausted`).
+    ClueReceived,
+}
+
+/// Decision module for the `Explore`, `GatherClue` and `ReachTreasure` states.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
 pub(crate) struct ExplorationModule;
 
 impl DecisionModule for ExplorationModule {
-    fn evaluate(ctx: &DecisionContext<'_>, current: State, candidates: &mut Vec<StateEvaluation>) {
-        todo!()
+    /// Proposes the exploration states worth pursuing this round.
+    ///
+    /// For now, only `Explore`, one candidate per island
+    /// (see [`evaluate_explore`]).
+    fn evaluate(ctx: &DecisionContext<'_>, _current: State, candidates: &mut Vec<StateEvaluation>) {
+        evaluate_explore(ctx, ctx.world.islands(), candidates);
     }
 
+    /// Returns this round's action for an exploration state.
+    ///
+    /// Holds for the states not written yet (`GatherClue`,
+    /// `ReachTreasure`) and for `Explore` without an island.
     fn select_action(ctx: &DecisionContext<'_>, state: State) -> Action {
-        todo!()
+        match state {
+            State::Explore { island: Some(id) } => select_action_explore(ctx, ctx.world.islands(), id),
+            // `GatherClue` and `ReachTreasure` are not written yet, and
+            // `Explore` without an island has no target.
+            _ => Action::Hold,
+        }
     }
 }
+
+/// Proposes one `Explore` candidate for each island worth visiting.
+///
+/// Islands are visited in ascending id order, so equal utilities are
+/// always broken the same way. An island is skipped if we are moored
+/// there, if it is exhausted or recently refused our `Moor` (see
+/// [`island_status`]), if it has no cells, or if reaching it and mooring
+/// do not fit in the rounds left before the round cap.
+///
+/// The utility is `W_BENEFIT * B − W_COST * C − W_RISK * R`, with factors
+/// from 0 to 10: `B` depends on what we know of the island (see
+/// [`island_benefit`]), `C` grows with the steps to the island compared
+/// with the rounds left, `R` grows with the enemies visible within
+/// bombard range of the island. The utility may be negative.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
+fn evaluate_explore(
+    ctx: &DecisionContext<'_>,
+    islands: &HashMap<IslandId, Vec<Cell>>,
+    candidates: &mut Vec<StateEvaluation>,
+) {
+    let me = ctx.snapshot.me();
+    // The current round counts.
+    let rounds_left = ctx
+        .world
+        .params()
+        .round_cap
+        .saturating_sub(ctx.snapshot.round())
+        .saturating_add(1);
+    let now = ctx.snapshot.round();
+    let bombard_range = ctx.world.params().bombard_range;
+    let my_id = ctx.world.id();
+    let ally = me.ally();
+
+    // Sorting by ids to keep a deterministic order, as the HashMap
+    // does not keep a fixed order.
+    let mut island_ids: Vec<IslandId> = islands.keys().copied().collect();
+    island_ids.sort_unstable();
+
+    for id in island_ids {
+        let cells = &islands[&id];
+
+        let Some(benefit) = island_benefit(island_status(ctx.memory.island_stats(id), now)) else {
+            continue;
+        };
+
+        if me.moored_at() == Some(id) {
+            continue;
+        }
+
+        let Some(steps) = min_steps_to_island(cells, me.position()) else {
+            continue;
+        };
+
+        // One round more for the Moor.
+        if steps + 1 > rounds_left {
+            continue;
+        }
+
+        let steps = i32::try_from(steps).unwrap_or(i32::MAX);
+        let rounds_left = i32::try_from(rounds_left).unwrap_or(i32::MAX);
+        let cost = steps.saturating_mul(MAX_FACTOR) / rounds_left;
+
+        // Enemies seen this round within bombard range of the island.
+        let enemies_near = ctx
+            .snapshot
+            .visible_ships()
+            .iter()
+            .filter(|ship| ship.id() != my_id && Some(ship.id()) != ally)
+            .filter(|ship| {
+                cells
+                    .iter()
+                    .any(|&cell| cell.distance(ship.position()) <= bombard_range)
+            })
+            .count();
+
+        let enemies_near = i32::try_from(enemies_near).unwrap_or(i32::MAX);
+
+        let risk = enemies_near.saturating_mul(RISK_PER_ENEMY).min(MAX_FACTOR);
+
+        let utility = W_BENEFIT * benefit - W_COST * cost - W_RISK * risk;
+
+        candidates.push(StateEvaluation {
+            state: State::Explore { island: Some(id) },
+            utility,
+        });
+    }
+}
+
+// TODO: after a refused Moor, Explore proposes the same island again
+// and the ship retries forever. Needs the refusals from ShipMemory.
+/// Returns this round's action to explore `island`.
+///
+/// Plans one route to the island and returns its first step, also
+/// when the search ran out of budget and the route is partial: a move
+/// or a hold. Once the ship is next to the island it returns `Moor`.
+/// If no route is found, it holds and plans again in the next round.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
+fn select_action_explore(
+    ctx: &DecisionContext<'_>,
+    islands: &HashMap<IslandId, Vec<Cell>>,
+    island: IslandId,
+) -> Action {
+    // Visible ships block their cells only now: the routing lets us
+    // enter them from the next round, when they may have moved.
+    let occupied: Vec<Cell> = ctx.snapshot.visible_ships().iter().map(SeenShip::position).collect();
+
+    // No rock hits: one search for now. Weighing a rock needs a
+    // second search with rock hits allowed, to compare the two.
+    let params = SearchParams::from_world(ctx.world, ctx.snapshot, false);
+
+    let route = plan_route(
+        ctx.world.map(),
+        islands,
+        ctx.snapshot.me().position(),
+        NavGoal::ReachIsland(island),
+        &occupied,
+        params,
+    );
+
+    match route.steps.first() {
+        Some(RouteStep::Move(cell)) => Action::Move { to: *cell },
+        // Next to the island: `Explore` moors by itself, so the ship can play
+        // without `GatherClue`. `GatherClue` will take over once it exists.
+        None if route.status == RouteStatus::ReachedGoal => Action::Moor { island },
+        // A planned wait for the wind, no route before the round cap, or a
+        // partial plan that found no closer cell.
+        Some(RouteStep::Hold) | None => Action::Hold,
+    }
+}
+
+/// Reads what we know of an island from its stats, at round `now`.
+///
+/// The checks go from the strongest to the weakest: an exhausted island
+/// stays exhausted, a recent refusal hides an older Clue, and an island
+/// with no stats, or only an unfinished wait, counts as unvisited.
+fn island_status(stats: Option<&IslandStats>, now: Round) -> IslandStatus {
+    let Some(stats) = stats else {
+        return IslandStatus::Unvisited;
+    };
+
+    if stats.exhausted() {
+        return IslandStatus::Exhausted;
+    }
+
+    if stats
+        .last_moor_rejected()
+        .is_some_and(|round| now.saturating_sub(round) < REFUSAL_COOLDOWN)
+    {
+        return IslandStatus::MoorRejected;
+    }
+
+    if stats
+        .last_clue_refused()
+        .is_some_and(|round| now.saturating_sub(round) < REFUSAL_COOLDOWN)
+    {
+        return IslandStatus::ClueRefused;
+    }
+
+    if stats.last_clue().is_some() {
+        return IslandStatus::ClueReceived;
+    }
+
+    IslandStatus::Unvisited
+}
+
+/// Returns the benefit of exploring an island with this status, or
+/// `None` if the island should not be explored now.
+fn island_benefit(status: IslandStatus) -> Option<i32> {
+    match status {
+        IslandStatus::Unvisited => Some(BENEFIT_UNVISITED),
+        IslandStatus::ClueReceived => Some(BENEFIT_CLUE_RECEIVED),
+        IslandStatus::ClueRefused => Some(BENEFIT_REFUSED),
+        IslandStatus::Exhausted | IslandStatus::MoorRejected => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

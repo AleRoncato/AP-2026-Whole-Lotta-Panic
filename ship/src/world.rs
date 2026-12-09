@@ -6,12 +6,19 @@
 // with memory, brain and protocol adapters.
 #![expect(dead_code)]
 
+use crate::{
+    mock_messages_crate::{Delivered, Event, ShipView, Welcome},
+    routing::island_footprints,
+};
 use clue::Clue;
 use geometry::{Cell, DefaultMap, Direction};
 use islandtrait::island::{HistoryResponse, RepairHullResponse};
 use shared::{IslandId, Params, Round, Seed, ShipId};
+use std::collections::HashMap;
 
-/// Data received at the beginning of a game and unchanged between rounds.
+/// What the Ship learns from `Welcome` at the start of a game: its own
+/// id, the ships in the game, the parameters, the map and the weather
+/// seed. None of it changes between rounds.
 #[derive(Debug)]
 pub(crate) struct StaticWorld {
     id: ShipId,
@@ -19,37 +26,63 @@ pub(crate) struct StaticWorld {
     params: Params,
     map: DefaultMap,
     weather_seed: Seed,
+    islands: HashMap<IslandId, Vec<Cell>>,
 }
 
 impl StaticWorld {
+    /// Builds the world from the data of `Welcome`.
+    ///
+    /// Also groups the cells of every island, visiting each cell of `map`
+    /// once: build the world once per game, when the map arrives.
     pub(crate) fn new(id: ShipId, roster: Vec<ShipId>, params: Params, map: DefaultMap, weather_seed: Seed) -> Self {
+        let islands = island_footprints(&map);
         Self {
             id,
             roster,
             params,
             map,
             weather_seed,
+            islands,
         }
     }
 
+    /// Returns the id of our own Ship.
     pub(crate) fn id(&self) -> ShipId {
         self.id
     }
 
+    /// Returns the ships taking part in the game, as listed by `Welcome`.
+    ///
+    /// The list does not change when a ship sinks.
     pub(crate) fn roster(&self) -> &[ShipId] {
         &self.roster
     }
 
+    /// Returns the parameters of the game, such as the round cap, the
+    /// vision range and the bombard range.
     pub(crate) fn params(&self) -> &Params {
         &self.params
     }
 
+    /// Returns the map of the archipelago.
+    ///
+    /// The map is public: it shows the terrain of every cell, including
+    /// the parts out of sight. Only ships are hidden by the field of view.
     pub(crate) fn map(&self) -> &DefaultMap {
         &self.map
     }
 
+    /// Returns the seed of the weather: the wind of any round is
+    /// `wind_at(seed, round)`, so it is known in advance.
     pub(crate) fn weather_seed(&self) -> Seed {
         self.weather_seed
+    }
+
+    /// Returns the cells of every island, grouped by island.
+    ///
+    /// Computed once from the map when the world is built.
+    pub(crate) fn islands(&self) -> &HashMap<IslandId, Vec<Cell>> {
+        &self.islands
     }
 
     /// Checks the public roster, not the current visibility of a ship.
@@ -58,6 +91,66 @@ impl StaticWorld {
     }
 
     // TODO: Add from_welcome(Welcome) when the official message is available.
+}
+
+/// Builds the [`StaticWorld`] from a `Welcome` message.
+///
+/// Temporary: `Welcome` is the mock type of `mock_messages_crate`, to
+/// be replaced by the official message.
+pub(crate) fn adapt_welcome(welcome: Welcome) -> StaticWorld {
+    StaticWorld::new(
+        welcome.ship,
+        welcome.roster,
+        welcome.params,
+        welcome.map,
+        welcome.weather_seed,
+    )
+}
+
+/// Turns the events and the letters of a `RoundResult` into observations.
+///
+/// Events take `round`; letters keep the round they carry.
+/// Temporary: `Event` and `Delivered` are mock types.
+pub(crate) fn adapt_round_result(
+    round: Round,
+    events: Vec<Event>,
+    inbox: Vec<Delivered>,
+    my_id: ShipId,
+) -> Vec<Observation> {
+    let mut observations: Vec<Observation> = events
+        .into_iter()
+        .map(|event| Observation {
+            round,
+            observation_event: event,
+        })
+        .collect();
+
+    observations.extend(inbox.into_iter().map(|message| Observation {
+        round: message.round,
+        observation_event: ObservationEvent::Communication(CommunicationEvent::MessageReceived {
+            sender: message.from,
+            receiver: my_id,
+            content: message.text,
+            clues: message.clues,
+            round: message.round,
+        }),
+    }));
+
+    observations
+}
+
+/// Builds the [`GameSnapshot`] of a `RoundOpen` message.
+///
+/// Temporary: `ShipView` is a mock type.
+pub(crate) fn adapt_round_open(round: Round, deadline_ms: u32, view: ShipView) -> GameSnapshot {
+    GameSnapshot::new(
+        round,
+        deadline_ms,
+        view.me,
+        view.visible_ships,
+        view.visible_islands,
+        view.wind,
+    )
 }
 
 /// Information currently visible to our Ship in a single round.
@@ -92,26 +185,33 @@ impl GameSnapshot {
         }
     }
 
+    /// Returns the round being played.
     pub(crate) fn round(&self) -> Round {
         self.round
     }
 
+    /// Returns the time left to submit an action, in milliseconds from
+    /// when `RoundOpen` was received.
     pub(crate) fn deadline_ms(&self) -> u32 {
         self.deadline_ms
     }
 
+    /// Returns the state of our own Ship.
     pub(crate) fn me(&self) -> &OwnState {
         &self.me
     }
 
+    /// Returns the ships in sight this round, with their cells.
     pub(crate) fn visible_ships(&self) -> &[SeenShip] {
         &self.visible_ships
     }
 
+    /// Returns the islands in sight this round.
     pub(crate) fn visible_islands(&self) -> &[IslandId] {
         &self.visible_islands
     }
 
+    /// Returns the direction the wind blows towards in this round.
     pub(crate) fn wind(&self) -> Direction {
         self.wind
     }
@@ -121,10 +221,12 @@ impl GameSnapshot {
         self.visible_ships.iter().find(|ship| ship.id == id)
     }
 
+    /// Whether ship `id` is in sight this round.
     pub(crate) fn is_ship_visible(&self, id: ShipId) -> bool {
         self.visible_ship(id).is_some()
     }
 
+    /// Whether island `id` is in sight this round.
     pub(crate) fn is_island_visible(&self, id: IslandId) -> bool {
         self.visible_islands.contains(&id)
     }
@@ -141,18 +243,22 @@ pub(crate) struct OwnState {
 }
 
 impl OwnState {
+    /// Returns the cell our Ship is in.
     pub(crate) fn position(&self) -> Cell {
         self.position
     }
 
+    /// Returns the hull points left; the Ship sinks at zero.
     pub(crate) fn hull(&self) -> u32 {
         self.hull
     }
 
+    /// Returns our current ally, if any.
     pub(crate) fn ally(&self) -> Option<ShipId> {
         self.ally
     }
 
+    /// Returns the island our Ship is moored at, if any.
     pub(crate) fn moored_at(&self) -> Option<IslandId> {
         self.moored_at
     }
@@ -166,21 +272,25 @@ pub(crate) struct SeenShip {
 }
 
 impl SeenShip {
+    /// Returns the id of the ship.
     pub(crate) fn id(&self) -> ShipId {
         self.id
     }
 
+    /// Returns the cell the ship was seen in this round.
     pub(crate) fn position(&self) -> Cell {
         self.position
     }
 }
 
+/// Something the Ship learned, with the round it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Observation {
     pub(crate) round: Round,
     pub(crate) observation_event: ObservationEvent,
 }
 
+/// What an observation is about, grouped by subject.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ObservationEvent {
     Diplomacy(DiplomacyEvent),
@@ -190,17 +300,23 @@ pub(crate) enum ObservationEvent {
     Treasure(TreasureEvent),
     System(SystemEvent),
     Communication(CommunicationEvent),
+    /// An event the adapter could not classify.
     Unknown,
 }
 
+/// Events about the game itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SystemEvent {
+    /// Our last action was rejected; the reason is not carried.
     ActionRejected,
+    /// The game is over for our Ship.
     GameOver,
 }
 
+/// Messages from other ships.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommunicationEvent {
+    /// A letter relayed to us. Its text and Clues may be lies.
     MessageReceived {
         sender: ShipId,
         receiver: ShipId,
@@ -210,65 +326,59 @@ pub(crate) enum CommunicationEvent {
     },
 }
 
+/// Events at the islands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum IslandEvent {
-    Moored {
-        ship: ShipId,
-        island: IslandId,
-    },
-    Unmoored {
-        ship: ShipId,
-        island: IslandId,
-    },
-    ClueReceived {
-        island: IslandId,
-        clue: Clue,
-    },
-    ClueRefused {
-        island: IslandId,
-    },
-    WaitingForClue {
-        rounds: u32,
-        island: IslandId,
-    },
-    IslandOffersNothingMore {
-        island: IslandId,
-    },
+    /// `ship` moored at `island`.
+    Moored { ship: ShipId, island: IslandId },
+    /// `ship` left the berth at `island`.
+    Unmoored { ship: ShipId, island: IslandId },
+    /// The island answered `AskClue` with a Clue.
+    ClueReceived { island: IslandId, clue: Clue },
+    /// The island refused to answer this time.
+    ClueRefused { island: IslandId },
+    /// The island asks us to wait `rounds` more rounds.
+    WaitingForClue { rounds: u32, island: IslandId },
+    /// The island has nothing more to give us: we hold its full Clue.
+    IslandOffersNothingMore { island: IslandId },
+    /// The island's repair service answered.
     RepairService {
         hp_gained: RepairHullResponse,
         island: IslandId,
     },
+    /// The island's history service answered.
     HistoryService {
         island: IslandId,
         response: HistoryResponse,
     },
 }
 
+/// Events about the Treasure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TreasureEvent {
+    /// A ship declared the Treasure in `declared_cell`.
     Declared {
         declaring_ship: ShipId,
         declared_cell: Cell,
     },
-    TreasureFound {
-        winner: ShipId,
-        treasure_at: Cell,
-    },
+    /// The game was won by a correct declaration.
+    TreasureFound { winner: ShipId, treasure_at: Cell },
 }
 
+/// Movements and rocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NavigationEvent {
+    /// `ship` moved.
     Moved {
         ship: ShipId,
         from: Option<Cell>,
         to: Option<Cell>,
     },
-    RockStruck {
-        ship: ShipId,
-        sunk: bool,
-    },
+    /// `ship` struck a rock; `sunk` if it sank there.
+    RockStruck { ship: ShipId, sunk: bool },
 }
 
+/// Alliances between ships.
 #[expect(clippy::enum_variant_names)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DiplomacyEvent {
@@ -277,30 +387,26 @@ pub(crate) enum DiplomacyEvent {
     AllianceBroken { first: ShipId, second: ShipId },
 }
 
+/// Bombardments, sinkings and inherited Clues.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CombatEvent {
-    ShotAtUs {
-        attacker: ShipId,
-    },
-    ShotResult {
-        target: ShipId,
-        outcome: ShotOutcome,
-    },
+    /// `attacker` bombarded us.
+    ShotAtUs { attacker: ShipId },
+    /// The result of our bombardment of `target`.
+    ShotResult { target: ShipId, outcome: ShotOutcome },
+    /// A bombardment between other ships, seen by us.
     BombardmentObserved {
         attacker: ShipId,
         victim: ShipId,
         outcome: ObservedResult,
     },
-    Sunk {
-        ship: ShipId,
-        cause: CauseOfSinking,
-    },
-    CluesInheritedThroughKill {
-        from: ShipId,
-        clues: Vec<Clue>,
-    },
+    /// `ship` sank.
+    Sunk { ship: ShipId, cause: CauseOfSinking },
+    /// Clues we inherited by sinking `from`.
+    CluesInheritedThroughKill { from: ShipId, clues: Vec<Clue> },
 }
 
+/// What we could tell of a bombardment we watched.
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
 pub(crate) enum ObservedResult {
     Killed,
@@ -308,13 +414,18 @@ pub(crate) enum ObservedResult {
     Unknown,
 }
 
+/// What our bombardment did.
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
 pub(crate) enum ShotOutcome {
     Miss,
-    Hit { enemy_hull_hp: u32 },
+    /// Hit; `enemy_hull_hp` is the target's hull left.
+    Hit {
+        enemy_hull_hp: u32,
+    },
     Kill,
 }
 
+/// Why a ship sank.
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
 pub(crate) enum CauseOfSinking {
     Bombardment { attacker: ShipId },
@@ -688,3 +799,6 @@ mod tests {
         assert_ne!(obs1, obs2);
     }
 }
+#[cfg(test)]
+#[path = "agent_channel_tests.rs"]
+mod agent_channel_tests;

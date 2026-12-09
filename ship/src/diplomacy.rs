@@ -1,5 +1,6 @@
 #![expect(dead_code)]
 
+use crate::memory::AllianceState;
 use shared::ShipId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -98,58 +99,14 @@ impl Reputation {
         self.reputation.get(&sender)
     }
 }
-// Alliance state
-struct AllianceState {
-    ally: Option<ShipId>,
-    outgoing_proposal: Option<ShipId>,
-    incoming_proposals: BTreeSet<ShipId>,
-}
 
-impl AllianceState {
-    // the boat initially doesn't have Alliances
-    fn new() -> Self {
-        Self {
-            ally: None,
-            outgoing_proposal: None,
-            incoming_proposals: BTreeSet::new(),
-        }
-    }
-    fn receive_proposal(&mut self, sender: ShipId) {
-        self.incoming_proposals.insert(sender);
-    }
-    fn set_outgoing_proposal(&mut self, target: ShipId) {
-        self.outgoing_proposal = Some(target);
-    }
-    fn has_ally(&self) -> bool {
-        self.ally.is_some()
-    }
-    fn get_ally(&self) -> Option<ShipId> {
-        self.ally
-    }
-    fn form_alliance(&mut self, ally: ShipId) {
-        self.ally = Some(ally);
-        self.outgoing_proposal = None;
-        self.incoming_proposals.remove(&ally);
-    }
-    fn break_alliance(&mut self) {
-        self.ally = None;
-    }
-
-    fn remove_proposal(&mut self, sender: ShipId) {
-        self.incoming_proposals.remove(&sender);
-    }
-
-    fn has_incoming_proposal(&self, sender: ShipId) -> bool {
-        self.incoming_proposals.contains(&sender)
-    }
-}
 // da modificare in futuro con  la distanza della barca piu vicina appena abbiamo common traits
 fn evaluate_alliance(state: &AllianceState, _reputation: &Reputation) -> AllianceAdvice {
     if state.has_ally() {
         return AllianceAdvice::None;
     }
 
-    if let Some(ship) = state.incoming_proposals.first() {
+    if let Some(ship) = state.incoming_proposals().first() {
         return AllianceAdvice::Accept(*ship);
     }
 
@@ -342,104 +299,6 @@ mod tests {
         assert_eq!(sr2.contradicted, 0);
     }
 
-    #[test]
-    fn test_new_alliance_state() {
-        let alleanza = AllianceState::new();
-        assert_eq!(alleanza.ally, None);
-        assert!(alleanza.incoming_proposals.is_empty());
-        assert_eq!(alleanza.outgoing_proposal, None);
-        // ally test
-        assert!(!alleanza.has_ally());
-        //get ally test
-        assert_eq!(alleanza.get_ally(), None);
-    }
-
-    #[test]
-    fn test_receive_proposal() {
-        let mut alleanza = AllianceState::new();
-        alleanza.receive_proposal(ShipId(2));
-        alleanza.receive_proposal(ShipId(3));
-
-        assert_eq!(alleanza.incoming_proposals.len(), 2);
-
-        assert!(alleanza.has_incoming_proposal(ShipId(2)));
-        assert!(alleanza.has_incoming_proposal(ShipId(3)));
-        assert!(!alleanza.has_ally());
-    }
-    #[test]
-    fn test_duplicate_proposal() {
-        let mut alleanza = AllianceState::new();
-        alleanza.receive_proposal(ShipId(2));
-        alleanza.receive_proposal(ShipId(2));
-
-        assert_eq!(alleanza.incoming_proposals.len(), 1);
-        assert!(alleanza.has_incoming_proposal(ShipId(2)));
-
-        assert!(!alleanza.has_ally());
-    }
-    #[test]
-    fn test_outgoing_proposal() {
-        let mut alleanza = AllianceState::new();
-        alleanza.set_outgoing_proposal(ShipId(2));
-
-        assert_eq!(alleanza.outgoing_proposal, Some(ShipId(2)));
-
-        alleanza.set_outgoing_proposal(ShipId(3));
-
-        assert_eq!(alleanza.outgoing_proposal, Some(ShipId(3)));
-    }
-    #[test]
-    fn test_form_alliance() {
-        let mut alleanza = AllianceState::new();
-
-        alleanza.receive_proposal(ShipId(2));
-        alleanza.receive_proposal(ShipId(3));
-        alleanza.set_outgoing_proposal(ShipId(2));
-
-        alleanza.form_alliance(ShipId(2));
-
-        // assert di testing
-        assert!(alleanza.has_ally());
-        assert_eq!(alleanza.get_ally(), Some(ShipId(2)));
-        assert_eq!(alleanza.outgoing_proposal, None);
-
-        assert!(!alleanza.has_incoming_proposal(ShipId(2)));
-        assert!(alleanza.has_incoming_proposal(ShipId(3)));
-
-        assert_eq!(alleanza.incoming_proposals.len(), 1);
-    }
-
-    // che dolore
-    #[test]
-    fn test_break_alliance() {
-        let mut alleanza = AllianceState::new();
-
-        alleanza.receive_proposal(ShipId(2));
-
-        alleanza.form_alliance(ShipId(2));
-
-        assert!(alleanza.has_ally());
-        assert_eq!(alleanza.get_ally(), Some(ShipId(2)));
-
-        alleanza.break_alliance();
-
-        assert!(!alleanza.has_ally());
-        assert_eq!(alleanza.get_ally(), None);
-    }
-    #[test]
-    fn test_remove_proposal() {
-        let mut alleanza = AllianceState::new();
-
-        alleanza.receive_proposal(ShipId(2));
-        alleanza.receive_proposal(ShipId(3));
-
-        alleanza.remove_proposal(ShipId(2));
-
-        assert!(!alleanza.has_incoming_proposal(ShipId(2)));
-        assert!(alleanza.has_incoming_proposal(ShipId(3)));
-
-        assert_eq!(alleanza.incoming_proposals.len(), 1);
-    }
     #[test]
     fn test_evaluate_no_proposals() {
         let alleanza = AllianceState::new();
