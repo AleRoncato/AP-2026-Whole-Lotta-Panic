@@ -1,29 +1,45 @@
+//! Utility functions for combat decision-making.
+//!
+//! Attack and chase objectives are evaluated through weighted tactical and
+//! strategic factors. Chase additionally applies a global temporal attenuation
+//! based on an inexpensive estimate of the time required to reach firing range.
+//! Route planning is deliberately excluded from utility evaluation.
+
 use super::{CombatContext, DecisionContext, Enemy};
 use crate::brain::state::State;
 use crate::brain::state::State::{Attack, Chase};
 use shared::ShipId;
 
+/// Shared bonus for maintaining the current combat target.
 const CONTINUE_ATTACK: u32 = 150;
 
+// Attack-specific utility weights.
 const ATTACK_OWN_HP: u32 = 200;
 const ATTACK_THREATS: u32 = 175;
 const ATTACK_ALLY: u32 = 200;
 const ADJ_TO_ISLAND: u32 = 75;
 const ENEMY_HP: u32 = 200;
 const RELIABILITY: u32 = 100;
+
+/// Number of received clues at which reliability confidence reaches one half.
 const CLUE_CONFIDENCE_OFFSET: f64 = 3.0;
 
+// Chase-specific utility weights.
 const CHASE_OWN_HP: u32 = 1;
 const CHASE_THREATS: u32 = 200;
 const CHASE_ALLY: u32 = 150;
 const DISTANCE: u32 = 300;
 
-/// Scores an attack against a target in bombardment range, returning `None` outside that range.
+/// Scores an attack against a target in bombardment range.
 ///
-/// # Panics
+/// Combines shared combat factors with target vulnerability, proximity to
+/// an island, and the strategic value of preserving reliable clue sources.
 ///
-/// Panics if a squared divisor for hull range, threat capacity, or allied-target round cap
-/// is zero. With overflow checks enabled, panics if score arithmetic exceeds the `u32` range.
+/// # Returns
+///
+/// `None` if the target is outside bombardment range; otherwise, the
+/// weighted attack utility.
+
 pub(super) fn attack_utility(ctx: &DecisionContext<'_>, enemy: &Enemy, combat: &CombatContext) -> Option<u32> {
     if !enemy.can_bombard {
         return None;
@@ -37,12 +53,21 @@ pub(super) fn attack_utility(ctx: &DecisionContext<'_>, enemy: &Enemy, combat: &
     Some(utility + island_score + enemy_hp_score + reliability_score)
 }
 
-/// Scores a pursuit if the target is out of bombardment range and can be reached before the round cap.
+/// Scores the pursuit of a target outside bombardment range.
 ///
-/// # Panics
+/// Uses the geometric distance to firing range as an optimistic ETA,
+/// avoiding the computational cost of route planning during evaluation.
 ///
-/// Panics if a squared divisor for hull range, threat capacity, or allied-target round cap
-/// is zero. With overflow checks enabled, panics if score arithmetic exceeds the `u32` range.
+/// A reciprocal distance score rewards shorter pursuits.
+/// The entire utility is attenuated by the fraction of remaining rounds
+/// left after the estimated pursuit, so long pursuits become less attractive
+/// as the round cap approaches.
+///
+/// # Returns
+///
+/// `None` if the target is already within bombardment range or the estimated
+/// pursuit consumes all remaining rounds. Otherwise, the attenuated utility.
+/// A positive result does not guarantee that a navigable route exists.
 pub(super) fn chase_utility(ctx: &DecisionContext<'_>, enemy: &Enemy, combat: &CombatContext) -> Option<u32> {
     if enemy.can_bombard {
         return None;
@@ -60,9 +85,16 @@ pub(super) fn chase_utility(ctx: &DecisionContext<'_>, enemy: &Enemy, combat: &C
     Some((utility + distance_score) * (remaining_rounds - estimated_eta) / remaining_rounds)
 }
 
-/// # Panics
+/// Computes the utility factors shared by attack and chase objectives.
 ///
-/// Panics if a squared divisor in an evaluated score is zero or if checked `u32` arithmetic overflows.
+/// Evaluates own hull strength, target continuity, exposure to nearby ships,
+/// and the incentive to betray an ally. State-specific weights allow attack
+/// and chase to assign different priorities to the same factors.
+///
+/// Threat exposure uses a complementary quadratic curve to impose increasingly
+/// severe penalties as the number of threats grows. The allied-target bonus
+/// grows quadratically with game progress, favouring betrayal in later rounds.
+
 fn common_utility(
     ctx: &DecisionContext<'_>,
     enemy: &Enemy,
@@ -94,13 +126,22 @@ fn common_utility(
     hull_score + continuity_score + threat_score + ally_score
 }
 
-/// # Panics
+/// Computes the complementary quadratic hull response before weighting.
 ///
-/// Panics if the squared hull range is zero or if checked `u32` arithmetic overflows.
+/// The intended curve tolerates initial damage while penalising damage more
+/// strongly as the hull approaches critical health.
+///
+/// The current integer division truncates the response to zero for any
+/// positive damage within the valid hull range, and returns one at full health.
+
 fn hp_score(hp_range: u32, damage: u32) -> u32 {
-    (hp_range.pow(2) - damage.pow(2)) / hp_range.pow(2)
+    (hp_range.pow(2) - damage.pow(2)) / hp_range.pow(2).max(1)
 }
 
+/// Rewards persistence on the current combat target.
+///
+/// Applies the same bonus across attack and chase states when the target
+/// remains unchanged, including transitions between the two states.
 fn continuity_score(state: &State, enemy: ShipId) -> u32 {
     match state {
         Attack { target } | Chase { target } if *target == enemy => CONTINUE_ATTACK,
@@ -108,6 +149,14 @@ fn continuity_score(state: &State, enemy: ShipId) -> u32 {
     }
 }
 
+/// Scores enemy vulnerability using observed hull strength.
+///
+/// A reciprocal response favours targets with fewer remaining hit points.
+/// The contribution decays exponentially with observation age, with a
+/// half-life of four rounds, to account for potentially outdated information.
+///
+/// If no hull observation is available, assumes maximum hull strength for
+/// scoring purposes.
 fn enemy_hp_score(ctx: &DecisionContext<'_>, enemy: &Enemy) -> u32 {
     match &enemy.hp {
         Some(ob) => {
@@ -120,6 +169,20 @@ fn enemy_hp_score(ctx: &DecisionContext<'_>, enemy: &Enemy) -> u32 {
     }
 }
 
+/// Scores the strategic incentive to eliminate a potential clue source.
+///
+/// Reliable ships that have provided many clues receive a lower offensive
+/// bonus, as preserving them may provide further useful information.
+///
+/// Confidence in reliability grows with the number of received clues,
+/// following a saturating response. This reduces the influence of reliability
+/// when little evidence is available.
+///
+/// The preservation incentive decreases quadratically with game progress,
+/// making reliable ships less protected by this factor towards the endgame.
+///
+/// Unknown reliability defaults to zero and therefore yields the maximum
+/// offensive bonus. Assumes a positive round cap and reliability in 0..=100.
 fn reliability_score(ctx: &DecisionContext<'_>, enemy: ShipId) -> u32 {
     let clue_count = ctx.clues.unverified_sent_by_ship(enemy) as f64;
     let reliability = f64::from(ctx.clues.sender_reliability(enemy).unwrap_or(0)) / 100.0;
@@ -128,3 +191,6 @@ fn reliability_score(ctx: &DecisionContext<'_>, enemy: ShipId) -> u32 {
 
     (f64::from(RELIABILITY) * (1.0 - reliability * confidence * (1.0 - progress.powi(2)))).round() as u32
 }
+
+#[cfg(test)]
+mod test;

@@ -1,3 +1,16 @@
+//! Combat decision module.
+//!
+//! Evaluates offensive opportunities against visible ships using
+//! utility-based scoring and selects the corresponding combat action.
+//!
+//! Combat objectives are divided into two states:
+//! - `Attack`: bombard a target within firing range.
+//! - `Chase`: approach a target until it can be bombarded.
+//!
+//! Candidate evaluation relies on inexpensive geometric estimates,
+//! while actual route planning is performed only after a combat
+//! objective has been selected.
+
 mod compute_utility;
 
 use self::compute_utility::{attack_utility, chase_utility};
@@ -12,33 +25,62 @@ use geometry::Terrain::Island;
 use geometry::{Cell, Map, Terrain};
 use shared::ShipId;
 
+/// Combat-related features of a visible ship.
 struct Enemy {
     ship_id: ShipId,
     position: Cell,
     distance: u32,
     hp: Option<Observed<u32>>,
     can_bombard: bool,
+
+    /// Whether the ship is adjacent to an island.
+    /// This does not guarantee that the ship is moored.
     possibly_moored: bool,
+
     ally: bool,
 }
 
+/// Shared context for combat utility evaluation.
 struct CombatContext {
+    /// Current state
     state: State,
+
+    /// Number of visible ships within bombardment range.
     threats: u32,
 }
 
-/// Evaluates combat objectives for visible ships.
+/// Evaluates and executes offensive objectives against visible ships.
+///
+/// Uses weighted utility functions to assess combat opportunities
+/// and delegates navigation to the routing module when pursuing
+/// a target.
 pub(crate) struct CombatModule;
+
 impl DecisionModule for CombatModule {
+    /// Evaluates attack and chase candidates for visible ships.
+    ///
+    /// Extracts tactical features from the current snapshot and computes
+    /// the utility of each applicable combat objective.
+    ///
+    /// Route planning is deliberately excluded from this stage to limit
+    /// computational costs.
     fn evaluate(ctx: &DecisionContext<'_>, current: State, candidates: &mut Vec<StateEvaluation>) {
         let bombard_range = ctx.world.params().bombard_range;
         let my_position = ctx.snapshot.me().position();
         let mut partial_candidates: Vec<StateEvaluation> = Vec::new();
 
-        let mut combat_ctx = CombatContext {
+        let threats = ctx
+            .snapshot
+            .visible_ships()
+            .iter()
+            .filter(|s| s.position().distance(my_position) <= bombard_range)
+            .count() as u32;
+
+        let combat_ctx = CombatContext {
             state: current,
-            threats: 0,
+            threats,
         };
+
         // combat module rilevante solo per le navi di cui ho visione
         for s in ctx.snapshot.visible_ships() {
             let distance = s.position().distance(my_position);
@@ -65,28 +107,32 @@ impl DecisionModule for CombatModule {
                 ally,
             };
 
-            if enemy.can_bombard {
-                combat_ctx.threats += 1;
-            }
-
             if let Some(utility) = attack_utility(ctx, &enemy, &combat_ctx) {
-                partial_candidates.push(StateEvaluation {
+                candidates.push(StateEvaluation {
                     state: Attack { target: enemy.ship_id },
                     utility,
                 });
             }
 
             if let Some(utility) = chase_utility(ctx, &enemy, &combat_ctx) {
-                partial_candidates.push(StateEvaluation {
+                candidates.push(StateEvaluation {
                     state: Chase { target: enemy.ship_id },
                     utility,
                 });
             }
         }
     }
-    /// # Panics
+
+    /// Selects the next action for a combat objective.
     ///
-    /// Always panics while combat action selection is unimplemented.
+    /// Attack objectives produce a bombardment action directly.
+    /// Chase objectives use the routing module to approach the target.
+    ///
+    /// Only the first step of the computed route is executed, allowing
+    /// the route to be recomputed as the target moves.
+    ///
+    /// Returns `Action::Hold` if the target is no longer visible,
+    /// no movement step is available, or the state is unsupported.
     fn select_action(ctx: &DecisionContext<'_>, state: State) -> Action {
         //da cui dobbiamo gestire gli stati Chase/Attack.
         //se un altro stato è passato in questa funzione la nave Holda come fallback
@@ -94,13 +140,15 @@ impl DecisionModule for CombatModule {
         match state {
             Attack { target } => Action::Bombard { target },
             Chase { target } => {
-                /*
-                idea se il bersaglio è lontano probabilmente si muoverà: inutile
-                calcolare in modo preciso fino a bombard_range, ha piu senso arriavare
-                a k * bombard_range con k in funzione della distanza dalla nave.
+                // Use an adaptive approach radius to account for the uncertainty
+                // of a moving target's future position.
+                //
+                // Rather than planning all the way to bombardment range, aim to
+                // close approximately half of the remaining geometric gap.
+                //
+                // As the target gets closer, the approach radius converges towards
+                // the actual bombardment range. The route is recomputed each round.
 
-                L'obiettivo è il raggio di attacco dunque usiamo come distanza la distanza da qiel raggio
-                 */
                 let bombard_range = ctx.world.params().bombard_range;
                 let myposition = ctx.snapshot.me().position();
 
