@@ -2,14 +2,16 @@ mod compute_utility;
 
 use self::compute_utility::{attack_utility, chase_utility};
 use crate::agent::Action;
+use crate::agent::Action::Hold;
 use crate::brain::state::State;
 use crate::brain::state::State::{Attack, Chase};
 use crate::brain::{DecisionContext, DecisionModule, StateEvaluation};
 use crate::memory::Observed;
-use crate::routing::plan_route;
+use crate::routing::{NavGoal, RouteStep, SearchParams, plan_route};
 use geometry::Terrain::Island;
 use geometry::{Cell, Map, Terrain};
 use shared::ShipId;
+use std::ops::Deref;
 
 struct Enemy {
     ship_id: ShipId,
@@ -97,8 +99,48 @@ impl DecisionModule for CombatModule {
                 idea se il bersaglio è lontano probabilmente si muoverà: inutile
                 calcolare in modo preciso fino a bombard_range, ha piu senso arriavare
                 a k * bombard_range con k in funzione della distanza dalla nave.
+
+                L'obiettivo è il raggio di attacco dunque usiamo come distanza la distanza da qiel raggio
                  */
-                todo!()
+                let bombard_range = ctx.world.params().bombard_range;
+                let myposition = ctx.snapshot.me().position();
+
+                let Some(ship) = ctx.snapshot.visible_ship(target) else {
+                    return Action::Hold;
+                };
+
+                let target_position = ship.position();
+                let occupied: Vec<Cell> = ctx.snapshot.visible_ships().iter().map(|s| s.position()).collect();
+                let distance = myposition.distance(target_position);
+                let gap = distance.saturating_sub(bombard_range);
+                let approach_range = bombard_range + gap / 2;
+
+                let goal = NavGoal::Approach {
+                    target: target_position,
+                    within: approach_range,
+                };
+                let search_params = SearchParams {
+                    start_round: ctx.snapshot.round(),
+                    last_round: ctx.world.params().round_cap,
+                    weather_seed: ctx.world.weather_seed(),
+                    allow_rock_hit: false,
+                    budget: 1000,
+                };
+
+                let plan = plan_route(
+                    ctx.world.map(),
+                    ctx.world.islands(),
+                    myposition,
+                    goal,
+                    occupied.as_slice(),
+                    search_params,
+                );
+
+                let step = plan.steps.first();
+                match step {
+                    Some(RouteStep::Move(cell)) => Action::Move { to: *cell },
+                    _ => Hold,
+                }
             }
             _ => Action::Hold,
         }
