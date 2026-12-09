@@ -420,12 +420,34 @@ fn with_context<T>(world: &StaticWorld, snapshot: &GameSnapshot, f: impl FnOnce(
     with_memory_context(world, snapshot, &ShipMemory::new(), f)
 }
 
-/// Calls `f` with a context made of `world`, `snapshot` and `memory`, and
-/// no diplomacy.
+/// Calls `f` with a context made of `world`, `snapshot` and `memory`, no
+/// treasure cell and no diplomacy.
 fn with_memory_context<T>(
     world: &StaticWorld,
     snapshot: &GameSnapshot,
     memory: &ShipMemory,
+    f: impl FnOnce(&DecisionContext<'_>) -> T,
+) -> T {
+    with_full_context(world, snapshot, memory, None, f)
+}
+
+/// Calls `f` with a context made of `world`, `snapshot`, an empty memory
+/// and `treasure` as the certain treasure cell.
+fn with_treasure_context<T>(
+    world: &StaticWorld,
+    snapshot: &GameSnapshot,
+    treasure: Option<Cell>,
+    f: impl FnOnce(&DecisionContext<'_>) -> T,
+) -> T {
+    with_full_context(world, snapshot, &ShipMemory::new(), treasure, f)
+}
+
+/// Calls `f` with a context made of the given parts and no diplomacy.
+fn with_full_context<T>(
+    world: &StaticWorld,
+    snapshot: &GameSnapshot,
+    memory: &ShipMemory,
+    trusted_treasure: Option<Cell>,
     f: impl FnOnce(&DecisionContext<'_>) -> T,
 ) -> T {
     let report = DiplomaticReport::default();
@@ -435,7 +457,7 @@ fn with_memory_context<T>(
         report: &report,
         observations: &[],
         memory,
-        trusted_treasure: None,
+        trusted_treasure,
         deadline: Instant::now() + Duration::from_secs(1),
     };
 
@@ -476,22 +498,15 @@ fn module_select_action_explores_the_island_of_the_state() {
 }
 
 #[test]
-fn module_select_action_holds_for_the_states_it_cannot_play_yet() {
-    let island = IslandId(1);
-    let world = world_on(test_map(&[(Cell { q: 1, r: 0 }, Terrain::Island(island))]), 200);
+fn module_select_action_holds_for_explore_without_an_island() {
+    let world = world_on(test_map(&[(Cell { q: 1, r: 0 }, Terrain::Island(IslandId(1)))]), 200);
     let snapshot = SnapshotBuilder::new().build();
-    let states = [
-        State::Explore { island: None },
-        State::ReachTreasure {
-            destination: Cell { q: 5, r: 0 },
-        },
-    ];
 
-    for state in states {
-        let action = with_context(&world, &snapshot, |ctx| ExplorationModule::select_action(ctx, state));
+    let action = with_context(&world, &snapshot, |ctx| {
+        ExplorationModule::select_action(ctx, State::Explore { island: None })
+    });
 
-        assert_eq!(action, Action::Hold, "state {state:?}");
-    }
+    assert_eq!(action, Action::Hold);
 }
 
 /// The island the memory tests are about.
@@ -838,4 +853,155 @@ fn module_select_action_gathers_the_clue_of_the_state() {
     });
 
     assert_eq!(action, Action::AskClue);
+}
+
+/// The treasure cell of the `ReachTreasure` tests, 5 cells from `ORIGIN`.
+const TREASURE: Cell = Cell { q: 5, r: 0 };
+
+/// Runs `evaluate_treasure` with `treasure` as the certain treasure cell.
+fn evaluate_treasure_with(
+    world: &StaticWorld,
+    snapshot: &GameSnapshot,
+    treasure: Option<Cell>,
+) -> Vec<StateEvaluation> {
+    with_treasure_context(world, snapshot, treasure, |ctx| {
+        let mut candidates = Vec::new();
+        evaluate_treasure(ctx, &mut candidates);
+        candidates
+    })
+}
+
+/// The utility of the only candidate, which must be `ReachTreasure` at
+/// `TREASURE`.
+fn treasure_utility(candidates: &[StateEvaluation]) -> i32 {
+    match candidates {
+        [candidate] if candidate.state == (State::ReachTreasure { destination: TREASURE }) => candidate.utility,
+        other => panic!("expected only ReachTreasure at {TREASURE:?}, got {other:?}"),
+    }
+}
+
+#[test]
+fn treasure_is_not_proposed_while_its_cell_is_uncertain() {
+    let world = test_world(200);
+    let snapshot = SnapshotBuilder::new().build();
+
+    assert!(evaluate_treasure_with(&world, &snapshot, None).is_empty());
+}
+
+#[test]
+fn treasure_is_proposed_with_the_highest_benefit() {
+    let world = test_world(200);
+    let snapshot = SnapshotBuilder::new().build();
+
+    let candidates = evaluate_treasure_with(&world, &snapshot, Some(TREASURE));
+
+    // 5 cells over 200 rounds cost nothing on the 0-10 scale, and there
+    // are no enemies: only the benefit counts.
+    assert_eq!(treasure_utility(&candidates), W_BENEFIT * MAX_FACTOR);
+}
+
+#[test]
+fn treasure_is_not_proposed_once_we_are_on_it() {
+    let world = test_world(200);
+    let snapshot = SnapshotBuilder::new().my_position(TREASURE).build();
+
+    assert!(evaluate_treasure_with(&world, &snapshot, Some(TREASURE)).is_empty());
+}
+
+#[test]
+fn treasure_is_proposed_only_if_sailing_and_declaring_fit_before_the_round_cap() {
+    // In round 1, 5 moves and the declaration need 6 rounds: a round cap
+    // of 6 leaves exactly 6, one of 5 leaves 5.
+    let snapshot = SnapshotBuilder::new().round(1).build();
+
+    assert_eq!(
+        evaluate_treasure_with(&test_world(6), &snapshot, Some(TREASURE)).len(),
+        1
+    );
+    assert!(evaluate_treasure_with(&test_world(5), &snapshot, Some(TREASURE)).is_empty());
+}
+
+#[test]
+fn enemy_near_the_treasure_lowers_its_utility() {
+    let world = test_world(200);
+    let calm = SnapshotBuilder::new().build();
+    let threatened = SnapshotBuilder::new()
+        .add_visible_ship(ENEMY, Cell { q: 7, r: 0 }) // at BOMBARD_RANGE from TREASURE
+        .build();
+
+    let calm_utility = treasure_utility(&evaluate_treasure_with(&world, &calm, Some(TREASURE)));
+    let threatened_utility = treasure_utility(&evaluate_treasure_with(&world, &threatened, Some(TREASURE)));
+
+    assert!(threatened_utility < calm_utility);
+}
+
+#[test]
+fn treasure_moves_along_the_route_to_its_cell() {
+    let world = test_world(200);
+    let snapshot = SnapshotBuilder::new().build();
+    let plan = plan_route(
+        world.map(),
+        world.islands(),
+        ORIGIN,
+        NavGoal::ReachCell(TREASURE),
+        &[],
+        SearchParams::from_world(&world, &snapshot, false),
+    );
+    let Some(&RouteStep::Move(first)) = plan.steps.first() else {
+        panic!("the route should start with a move");
+    };
+
+    let action = with_context(&world, &snapshot, |ctx| select_action_treasure(ctx, TREASURE));
+
+    assert_eq!(action, Action::Move { to: first });
+    assert!(ORIGIN.neighbours().contains(&first));
+}
+
+#[test]
+fn treasure_holds_once_we_are_on_its_cell() {
+    let world = test_world(200);
+    let snapshot = SnapshotBuilder::new().my_position(TREASURE).build();
+
+    let action = with_context(&world, &snapshot, |ctx| select_action_treasure(ctx, TREASURE));
+
+    assert_eq!(action, Action::Hold);
+}
+
+#[test]
+fn module_evaluate_prefers_the_treasure_to_an_island_as_far() {
+    let island = IslandId(1);
+    // The island cell is 6 cells away, so mooring next to it takes 5 steps,
+    // as many as reaching the treasure.
+    let world = world_on(test_map(&[(Cell { q: -6, r: 0 }, Terrain::Island(island))]), 200);
+    let snapshot = SnapshotBuilder::new().build();
+
+    let candidates = with_treasure_context(&world, &snapshot, Some(TREASURE), |ctx| {
+        let mut candidates = Vec::new();
+        ExplorationModule::evaluate(ctx, State::default(), &mut candidates);
+        candidates
+    });
+
+    let utility_of_state = |state: State| {
+        candidates
+            .iter()
+            .find(|candidate| candidate.state == state)
+            .map_or_else(|| panic!("{state:?} should be proposed"), |candidate| candidate.utility)
+    };
+
+    assert!(
+        utility_of_state(State::ReachTreasure { destination: TREASURE })
+            > utility_of_state(State::Explore { island: Some(island) })
+    );
+}
+
+#[test]
+fn module_select_action_sails_to_the_treasure_of_the_state() {
+    let world = test_world(200);
+    let snapshot = SnapshotBuilder::new().build();
+
+    let action = with_context(&world, &snapshot, |ctx| {
+        ExplorationModule::select_action(ctx, State::ReachTreasure { destination: TREASURE })
+    });
+
+    assert!(matches!(action, Action::Move { to } if ORIGIN.neighbours().contains(&to)));
 }
