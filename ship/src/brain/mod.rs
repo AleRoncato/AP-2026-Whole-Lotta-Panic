@@ -20,7 +20,7 @@ use state::State;
 #[derive(Debug, Clone, Copy)]
 struct StateEvaluation {
     state: State,
-    utility: i32,
+    utility: u32,
 }
 pub(crate) trait DecisionModule {
     /*
