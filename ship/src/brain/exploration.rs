@@ -96,13 +96,7 @@ fn evaluate_explore(
     candidates: &mut Vec<StateEvaluation>,
 ) {
     let me = ctx.snapshot.me();
-    // The current round counts.
-    let rounds_left = ctx
-        .world
-        .params()
-        .round_cap
-        .saturating_sub(ctx.snapshot.round())
-        .saturating_add(1);
+    let rounds_left = rounds_left(ctx);
     let now = ctx.snapshot.round();
 
     // Sorting by ids to keep a deterministic order, as the HashMap
@@ -301,7 +295,7 @@ fn evaluate_gather(
     };
 
     let wait = remaining_wait(stats, now);
-    let rounds_left = ctx.world.params().round_cap.saturating_sub(now).saturating_add(1);
+    let rounds_left = rounds_left(ctx);
 
     if wait.saturating_add(1) > rounds_left {
         return;
@@ -319,6 +313,15 @@ fn evaluate_gather(
         state: State::GatherClue { island },
         utility,
     });
+}
+
+/// Rounds left before the round cap, the current one included.
+fn rounds_left(ctx: &DecisionContext<'_>) -> u32 {
+    ctx.world
+        .params()
+        .round_cap
+        .saturating_sub(ctx.snapshot.round())
+        .saturating_add(1)
 }
 
 #[cfg(test)]
