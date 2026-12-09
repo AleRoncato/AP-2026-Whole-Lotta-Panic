@@ -1,4 +1,5 @@
 use super::*;
+use crate::clues::ClueInfos;
 use crate::diplomacy::DiplomaticReport;
 use crate::memory::{Expectation, ExpectationKind, ShipMemory, update_memory};
 use crate::routing::{NavigationPlan, island_footprints};
@@ -71,40 +72,19 @@ fn evaluate_with_memory(
     islands: &HashMap<IslandId, Vec<Cell>>,
     memory: &ShipMemory,
 ) -> Vec<StateEvaluation> {
-    let report = DiplomaticReport::default();
-    let ctx = DecisionContext {
-        world,
-        snapshot,
-        report: &report,
-        observations: &[],
-        memory,
-        trusted_treasure: None,
-        deadline: Instant::now() + Duration::from_secs(1),
-    };
-    let mut candidates = Vec::new();
-
-    evaluate_explore(&ctx, islands, &mut candidates);
-
-    candidates
+    with_full_context(world, snapshot, memory, None, |ctx| {
+        let mut candidates = Vec::new();
+        evaluate_explore(ctx, islands, &mut candidates);
+        candidates
+    })
 }
 
 /// Runs `select_action_explore` towards `island`, with the islands of the
 /// world's map.
 fn explore_action(world: &StaticWorld, snapshot: &GameSnapshot, island: IslandId) -> Action {
     let islands = island_footprints(world.map());
-    let report = DiplomaticReport::default();
-    let memory = ShipMemory::new();
-    let ctx = DecisionContext {
-        world,
-        snapshot,
-        report: &report,
-        observations: &[],
-        memory: &memory,
-        trusted_treasure: None,
-        deadline: Instant::now() + Duration::from_secs(1),
-    };
 
-    select_action_explore(&ctx, &islands, island)
+    with_context(world, snapshot, |ctx| select_action_explore(ctx, &islands, island))
 }
 
 /// The plan the routing makes for `select_action_explore`, to check that
@@ -132,7 +112,7 @@ fn proposed_islands(candidates: &[StateEvaluation]) -> Vec<IslandId> {
 }
 
 /// The utility proposed for exploring `id`.
-fn utility_of(candidates: &[StateEvaluation], id: u8) -> i32 {
+fn utility_of(candidates: &[StateEvaluation], id: u8) -> u32 {
     candidates
         .iter()
         .find(|candidate| {
@@ -301,9 +281,9 @@ fn our_ship_and_our_ally_are_not_a_risk() {
 }
 
 #[test]
-fn risk_is_capped_and_utility_may_be_negative() {
-    // A far island with many enemies around: the subtraction must not
-    // overflow, and past the cap more enemies change nothing.
+fn risk_is_capped() {
+    // A far island with many enemies around: past the cap, more enemies
+    // change nothing.
     let world = test_world(20);
     let islands = islands(&[(1, &[Cell { q: -11, r: 0 }])]); // 10 steps
     let two_enemies = SnapshotBuilder::new()
@@ -442,7 +422,8 @@ fn with_treasure_context<T>(
     with_full_context(world, snapshot, &ShipMemory::new(), treasure, f)
 }
 
-/// Calls `f` with a context made of the given parts and no diplomacy.
+/// Calls `f` with a context made of the given parts, no Clues and no
+/// diplomacy.
 fn with_full_context<T>(
     world: &StaticWorld,
     snapshot: &GameSnapshot,
@@ -451,6 +432,7 @@ fn with_full_context<T>(
     f: impl FnOnce(&DecisionContext<'_>) -> T,
 ) -> T {
     let report = DiplomaticReport::default();
+    let clues = ClueInfos::new(world.map().clone());
     let ctx = DecisionContext {
         world,
         snapshot,
@@ -459,6 +441,7 @@ fn with_full_context<T>(
         memory,
         trusted_treasure,
         deadline: Instant::now() + Duration::from_secs(1),
+        clues: &clues,
     };
 
     f(&ctx)
@@ -707,7 +690,7 @@ fn evaluate_gather_with(world: &StaticWorld, snapshot: &GameSnapshot, memory: &S
 }
 
 /// The utility of the only candidate, which must be `GatherClue` at `ISLAND`.
-fn gather_utility(candidates: &[StateEvaluation]) -> i32 {
+fn gather_utility(candidates: &[StateEvaluation]) -> u32 {
     match candidates {
         [candidate] if candidate.state == (State::GatherClue { island: ISLAND }) => candidate.utility,
         other => panic!("expected only GatherClue at {ISLAND:?}, got {other:?}"),
@@ -755,8 +738,8 @@ fn gather_is_proposed_for_the_island_we_are_moored_at() {
 
     let candidates = evaluate_gather_with(&world, &snapshot, &ShipMemory::new());
 
-    // No wait and no enemies: only the benefit counts.
-    assert_eq!(gather_utility(&candidates), W_BENEFIT * BENEFIT_UNVISITED);
+    // No wait and no enemies: nothing to pay, and safe.
+    assert_eq!(gather_utility(&candidates), utility(BENEFIT_UNVISITED, 0, 0));
 }
 
 #[test]
@@ -844,6 +827,41 @@ fn gather_holds_unless_moored_at_its_island() {
 }
 
 #[test]
+fn module_evaluate_prefers_gathering_where_we_are_moored() {
+    // Moored at island 1 early in the game; island 2 is just as unvisited,
+    // a few steps away. Staying must win on its own, not by the order of
+    // the candidates.
+    let world = world_on(
+        test_map(&[
+            (ISLAND_CELL, Terrain::Island(ISLAND)),
+            (Cell { q: -4, r: 0 }, Terrain::Island(IslandId(2))),
+        ]),
+        200,
+    );
+    let snapshot = moored_snapshot(20, Some(ISLAND)).build();
+
+    let candidates = with_context(&world, &snapshot, |ctx| {
+        let mut candidates = Vec::new();
+        ExplorationModule::evaluate(ctx, State::default(), &mut candidates);
+        candidates
+    });
+
+    let utility_of_state = |state: State| {
+        candidates
+            .iter()
+            .find(|candidate| candidate.state == state)
+            .map_or_else(|| panic!("{state:?} should be proposed"), |candidate| candidate.utility)
+    };
+
+    assert!(
+        utility_of_state(State::GatherClue { island: ISLAND })
+            > utility_of_state(State::Explore {
+                island: Some(IslandId(2))
+            })
+    );
+}
+
+#[test]
 fn module_select_action_gathers_the_clue_of_the_state() {
     let world = world_on(test_map(&[(ISLAND_CELL, Terrain::Island(ISLAND))]), 200);
     let snapshot = moored_snapshot(20, Some(ISLAND)).build();
@@ -873,7 +891,7 @@ fn evaluate_treasure_with(
 
 /// The utility of the only candidate, which must be `ReachTreasure` at
 /// `TREASURE`.
-fn treasure_utility(candidates: &[StateEvaluation]) -> i32 {
+fn treasure_utility(candidates: &[StateEvaluation]) -> u32 {
     match candidates {
         [candidate] if candidate.state == (State::ReachTreasure { destination: TREASURE }) => candidate.utility,
         other => panic!("expected only ReachTreasure at {TREASURE:?}, got {other:?}"),
@@ -895,9 +913,8 @@ fn treasure_is_proposed_with_the_highest_benefit() {
 
     let candidates = evaluate_treasure_with(&world, &snapshot, Some(TREASURE));
 
-    // 5 cells over 200 rounds cost nothing on the 0-10 scale, and there
-    // are no enemies: only the benefit counts.
-    assert_eq!(treasure_utility(&candidates), W_BENEFIT * MAX_FACTOR);
+    // Round 1 of 200: 5 cells over 200 rounds left, and no enemies.
+    assert_eq!(treasure_utility(&candidates), utility(MAX_FACTOR, time_cost(5, 200), 0));
 }
 
 #[test]
@@ -1004,4 +1021,33 @@ fn module_select_action_sails_to_the_treasure_of_the_state() {
     });
 
     assert!(matches!(action, Action::Move { to } if ORIGIN.neighbours().contains(&to)));
+}
+
+#[test]
+fn time_cost_grows_with_the_rounds_spent_up_to_the_cap() {
+    assert_eq!(time_cost(0, 100), 0);
+    assert_eq!(time_cost(3, 181), 16, "a few steps early on still cost something");
+    assert_eq!(time_cost(50, 100), MAX_FACTOR / 2);
+    assert_eq!(time_cost(100, 100), MAX_FACTOR);
+    assert_eq!(time_cost(u32::MAX, 1), MAX_FACTOR, "no overflow, and capped");
+}
+
+#[test]
+fn utility_stays_between_zero_and_the_maximum() {
+    assert_eq!(utility(MAX_FACTOR, 0, 0), MAX_FACTOR);
+    assert_eq!(utility(0, MAX_FACTOR, MAX_FACTOR), 0);
+    assert_eq!(
+        utility(0, u32::MAX, u32::MAX),
+        0,
+        "factors past the maximum do not underflow"
+    );
+}
+
+#[test]
+fn utility_follows_benefit_cost_and_risk() {
+    let base = utility(400, 300, 300);
+
+    assert!(utility(500, 300, 300) > base, "more benefit");
+    assert!(utility(400, 200, 300) > base, "less cost");
+    assert!(utility(400, 300, 200) > base, "less risk");
 }
