@@ -171,8 +171,6 @@ fn island_risk(ctx: &DecisionContext<'_>, cells: &[Cell]) -> i32 {
     enemies_near.saturating_mul(RISK_PER_ENEMY).min(MAX_FACTOR)
 }
 
-// TODO: after a refused Moor, Explore proposes the same island again
-// and the ship retries forever. Needs the refusals from ShipMemory.
 /// Returns this round's action to explore `island`.
 ///
 /// Plans one route to the island and returns its first step, also
