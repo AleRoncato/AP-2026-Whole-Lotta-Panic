@@ -187,6 +187,7 @@ impl ShipAgent {
             memory: &self.memory,
             trusted_treasure,
             deadline,
+            clues,
         };
         // TODO: Enable Brain once all decision modules are implemented.
         // Some(self.brain.decide(&context))
