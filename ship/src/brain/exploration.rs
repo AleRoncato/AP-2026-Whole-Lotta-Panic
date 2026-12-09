@@ -5,7 +5,7 @@ use crate::agent::Action;
 use crate::brain::state::State;
 use crate::brain::{DecisionContext, DecisionModule, StateEvaluation};
 use crate::memory::IslandStats;
-use crate::routing::{NavGoal, RouteStatus, RouteStep, SearchParams, min_steps_to_island, plan_route};
+use crate::routing::{NavGoal, NavigationPlan, RouteStatus, RouteStep, SearchParams, min_steps_to_island, plan_route};
 use crate::world::SeenShip;
 use geometry::Cell;
 use shared::{IslandId, Round};
@@ -220,28 +220,12 @@ fn select_action_explore(
     islands: &HashMap<IslandId, Vec<Cell>>,
     island: IslandId,
 ) -> Action {
-    // Visible ships block their cells only now: the routing lets us
-    // enter them from the next round, when they may have moved.
-    let occupied: Vec<Cell> = ctx.snapshot.visible_ships().iter().map(SeenShip::position).collect();
+    let plan = plan_from_here(ctx, islands, NavGoal::ReachIsland(island));
 
-    // No rock hits: one search for now. Weighing a rock needs a
-    // second search with rock hits allowed, to compare the two.
-    let params = SearchParams::from_world(ctx.world, ctx.snapshot, false);
-
-    let route = plan_route(
-        ctx.world.map(),
-        islands,
-        ctx.snapshot.me().position(),
-        NavGoal::ReachIsland(island),
-        &occupied,
-        params,
-    );
-
-    match route.steps.first() {
+    match plan.steps.first() {
         Some(RouteStep::Move(cell)) => Action::Move { to: *cell },
-        // Next to the island: `Explore` moors by itself, so the ship can play
-        // without `GatherClue`. `GatherClue` will take over once it exists.
-        None if route.status == RouteStatus::ReachedGoal => Action::Moor { island },
+        // Next to the island: moor. Once moored, `GatherClue` takes over.
+        None if plan.status == RouteStatus::ReachedGoal => Action::Moor { island },
         // A planned wait for the wind, no route before the round cap, or a
         // partial plan that found no closer cell.
         Some(RouteStep::Hold) | None => Action::Hold,
@@ -270,28 +254,13 @@ fn select_action_gather(ctx: &DecisionContext<'_>, island: IslandId) -> Action {
 /// hold; the Brain declares the treasure once we are on it.
 #[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
 fn select_action_treasure(ctx: &DecisionContext<'_>, destination: Cell) -> Action {
-    // Visible ships block their cells only now: the routing lets us
-    // enter them from the next round, when they may have moved.
-    let occupied: Vec<Cell> = ctx.snapshot.visible_ships().iter().map(SeenShip::position).collect();
+    let plan = plan_from_here(ctx, ctx.world.islands(), NavGoal::ReachCell(destination));
 
-    // No rock hits: one search for now. Weighing a rock needs a
-    // second search with rock hits allowed, to compare the two.
-    let params = SearchParams::from_world(ctx.world, ctx.snapshot, false);
-
-    let route = plan_route(
-        ctx.world.map(),
-        ctx.world.islands(),
-        ctx.snapshot.me().position(),
-        NavGoal::ReachCell(destination),
-        &occupied,
-        params,
-    );
-
-    match route.steps.first() {
+    match plan.steps.first() {
         Some(RouteStep::Move(cell)) => Action::Move { to: *cell },
         // On the treasure: the Brain declares it before asking us (P0), so
         // this should not happen.
-        None if route.status == RouteStatus::ReachedGoal => Action::Hold,
+        None if plan.status == RouteStatus::ReachedGoal => Action::Hold,
         // A planned wait for the wind, no route before the round cap, or a
         // partial plan that found no closer cell.
         Some(RouteStep::Hold) | None => Action::Hold,
@@ -417,6 +386,27 @@ fn score(ctx: &DecisionContext<'_>, benefit: u32, rounds: u32, cells: &[Cell]) -
     let risk = island_risk(ctx, cells);
 
     Some(utility(benefit, cost, risk))
+}
+
+/// Plans one route from our position towards `goal`, avoiding this
+/// round's visible ships and every rock.
+fn plan_from_here(ctx: &DecisionContext<'_>, islands: &HashMap<IslandId, Vec<Cell>>, goal: NavGoal) -> NavigationPlan {
+    // Visible ships block their cells only now: the routing lets us
+    // enter them from the next round, when they may have moved.
+    let occupied: Vec<Cell> = ctx.snapshot.visible_ships().iter().map(SeenShip::position).collect();
+
+    // No rock hits: one search for now. Weighing a rock needs a
+    // second search with rock hits allowed, to compare the two.
+    let params = SearchParams::from_world(ctx.world, ctx.snapshot, false);
+
+    plan_route(
+        ctx.world.map(),
+        islands,
+        ctx.snapshot.me().position(),
+        goal,
+        &occupied,
+        params,
+    )
 }
 
 #[cfg(test)]
