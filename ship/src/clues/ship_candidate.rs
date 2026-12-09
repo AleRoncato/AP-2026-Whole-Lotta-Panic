@@ -44,7 +44,7 @@ impl ShipCandidates {
     /// Reliability starts at 100 and decreases according to
     /// the number of refuted clues, using the formula
     /// `100 / (refuted + 1)`.
-    fn reliability(&self) -> u32 {
+    pub(crate) fn reliability(&self) -> u32 {
         100 / (self.refuted.saturating_add(1))
     }
 

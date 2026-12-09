@@ -170,13 +170,6 @@ impl ClueInfos {
     ///
     /// Invalidates the cached candidate ranking.
     pub(crate) fn add_clue_unverified(&mut self, clue: Clue, ship_id: ShipId) {
-        if let Some(s) = self.ship_candidates.get_mut(&ship_id) {
-            s.add_clue(clue, &self.candidates_cells);
-        } else {
-            let new = ShipCandidates::new(clue, &self.candidates_cells);
-            self.ship_candidates.insert(ship_id, new);
-        }
-
         match self.ship_candidates.entry(ship_id) {
             Entry::Occupied(mut slot) => {
                 slot.get_mut().add_clue(clue, &self.candidates_cells);
@@ -355,6 +348,17 @@ impl ClueInfos {
         }
 
         Probable(rank[0].0)
+    }
+
+    ///Returns the reliability of the Ship `sender`.
+    ///
+    /// # Returns
+    ///
+    /// - [`None`] if `sender` id is not valid.
+    ///
+    /// - [`Some(r)`] with `r` being the reliability of `sender`.
+    pub(crate) fn sender_reliability(&self, sender: ShipId) -> Option<u32> {
+        Some(self.ship_candidates.get(&sender)?.reliability())
     }
 }
 
