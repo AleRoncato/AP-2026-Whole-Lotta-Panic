@@ -200,6 +200,7 @@ pub(crate) struct IslandStats {
     last_clue_refused: Option<Round>,
     last_waiting: Option<Observed<u32>>,
     last_moor_rejected: Option<Round>,
+    repair_history: Vec<Observed<u32>>,
 }
 
 impl IslandStats {
@@ -221,6 +222,18 @@ impl IslandStats {
 
     pub(crate) fn last_moor_rejected(&self) -> Option<Round> {
         self.last_moor_rejected
+    }
+
+    pub(crate) fn repair_history(&self) -> &[Observed<u32>] {
+        &self.repair_history
+    }
+
+    pub(crate) fn offers_repair(&self) -> Option<bool> {
+        if self.repair_history.is_empty() {
+            None
+        } else {
+            Some(true)
+        }
     }
 }
 
@@ -321,7 +334,13 @@ impl ShipMemory {
                         }
                     }
                 }
+                ObservationEvent::Island(IslandEvent::RepairService { island, hull }) => {
+                    let stats = self.island_stats.entry(*island).or_default();
 
+                    if stats.repair_history.last().is_none_or(|last| elem.round > last.round()) {
+                        stats.repair_history.push(Observed::new(*hull, elem.round));
+                    }
+                }
                 _ => {}
             }
         }
@@ -1900,5 +1919,83 @@ mod test_support {
                 Observed::new(views::Rejection::NoBerth, 2),
             ]
         );
+    }
+    #[test]
+    fn island_repair_initially_unknown() {
+        let stats = IslandStats::default();
+
+        assert!(stats.repair_history().is_empty());
+        assert_eq!(stats.offers_repair(), None);
+    }
+    #[test]
+    fn island_repair_history_is_preserved() {
+        let island = IslandId(1);
+
+        let first = [observation(
+            5,
+            ObservationEvent::Island(IslandEvent::RepairService { island, hull: 4 }),
+        )];
+
+        let memory = update_memory(&make_snapshot(6, 4), &first, ShipMemory::new(), ShipId(1));
+
+        let second = [observation(
+            8,
+            ObservationEvent::Island(IslandEvent::RepairService { island, hull: 6 }),
+        )];
+
+        let memory = update_memory(&make_snapshot(9, 6), &second, memory, ShipId(1));
+
+        let stats = memory.island_stats(island).unwrap();
+
+        assert_eq!(stats.offers_repair(), Some(true));
+        assert_eq!(stats.repair_history(), &[Observed::new(4, 5), Observed::new(6, 8)]);
+    }
+    #[test]
+    fn island_repair_ignores_old_and_duplicate_events() {
+        let mut memory = ShipMemory::new();
+        let island = IslandId(1);
+
+        for (round, hull) in [(10, 4), (10, 4), (8, 2), (12, 6)] {
+            memory.update_island_stats(&[observation(
+                round,
+                ObservationEvent::Island(IslandEvent::RepairService { island, hull }),
+            )]);
+        }
+
+        let stats = memory.island_stats(island).unwrap();
+
+        assert_eq!(stats.repair_history(), &[Observed::new(4, 10), Observed::new(6, 12)]);
+
+        assert_eq!(stats.offers_repair(), Some(true));
+
+        // Repair events must not directly modify own hull history.
+        assert!(memory.hull_history().is_empty());
+    }
+    #[test]
+    fn island_repair_keeps_islands_independent() {
+        let mut memory = ShipMemory::new();
+
+        let first = IslandId(1);
+        let second = IslandId(2);
+
+        let observations = [
+            observation(
+                5,
+                ObservationEvent::Island(IslandEvent::RepairService { island: first, hull: 4 }),
+            ),
+            observation(5, ObservationEvent::Island(IslandEvent::ClueRefused { island: second })),
+        ];
+
+        memory.update_island_stats(&observations);
+
+        let first_stats = memory.island_stats(first).unwrap();
+        let second_stats = memory.island_stats(second).unwrap();
+
+        assert_eq!(first_stats.offers_repair(), Some(true));
+        assert_eq!(second_stats.offers_repair(), None);
+
+        assert_eq!(first_stats.repair_history(), &[Observed::new(4, 5)]);
+
+        assert!(second_stats.repair_history().is_empty());
     }
 }
