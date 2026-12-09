@@ -11,7 +11,6 @@ use crate::routing::{NavGoal, RouteStep, SearchParams, plan_route};
 use geometry::Terrain::Island;
 use geometry::{Cell, Map, Terrain};
 use shared::ShipId;
-use std::ops::Deref;
 
 struct Enemy {
     ship_id: ShipId,
