@@ -3,6 +3,7 @@ use super::*;
 use crate::clues::ClueInfos;
 use crate::diplomacy::DiplomaticReport;
 use crate::memory::{Expectation, ExpectationKind, ShipMemory, update_memory};
+use crate::opponents::OpponentMemory;
 use crate::routing::{NavigationPlan, island_footprints};
 use crate::world::test_support::SnapshotBuilder;
 use crate::world::{GameSnapshot, IslandEvent, Observation, ObservationEvent, StaticWorld, SystemEvent};
@@ -450,12 +451,14 @@ fn with_full_context<T>(
 ) -> T {
     let report = DiplomaticReport::default();
     let clues = ClueInfos::new(world.map().clone());
+    let opponents = OpponentMemory::new();
     let ctx = DecisionContext {
         world,
         snapshot,
         report: &report,
         observations: &[],
         memory,
+        opponents: &opponents,
         trusted_treasure,
         deadline: Instant::now() + Duration::from_secs(1),
         clues: &clues,
@@ -554,7 +557,9 @@ fn memory_after_rejected_moor(rejected: Round, observations: &[Observation]) -> 
     let mut observations = observations.to_vec();
     observations.push(Observation {
         round: rejected,
-        observation_event: ObservationEvent::System(SystemEvent::ActionRejected),
+        observation_event: ObservationEvent::System(SystemEvent::ActionRejected {
+            reason: views::Rejection::NoBerth,
+        }),
     });
     let snapshot = SnapshotBuilder::new().round(rejected + 1).build();
 

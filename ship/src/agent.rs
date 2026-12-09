@@ -281,7 +281,6 @@ impl ShipAgent {
             clues,
             trusted_treasure,
             deadline,
-            clues,
         };
         // TODO: Enable Brain once decision modules are complete.
         // let action = self.brain.decide(&context);
