@@ -55,23 +55,25 @@ pub(crate) struct ExplorationModule;
 
 impl DecisionModule for ExplorationModule {
     /// Proposes `Explore` for each island worth visiting (see
-    /// [`evaluate_explore`]) and `GatherClue` for the island we are moored
-    /// at (see [`evaluate_gather`]).
+    /// [`evaluate_explore`]), `GatherClue` for the island we are moored at
+    /// (see [`evaluate_gather`]) and `ReachTreasure` once the treasure cell
+    /// is certain (see [`evaluate_treasure`]).
     fn evaluate(ctx: &DecisionContext<'_>, _current: State, candidates: &mut Vec<StateEvaluation>) {
         evaluate_explore(ctx, ctx.world.islands(), candidates);
         evaluate_gather(ctx, ctx.world.islands(), candidates);
+        evaluate_treasure(ctx, candidates);
     }
 
     /// Returns this round's action for an exploration state.
     ///
-    /// Holds for the states not written yet (`ReachTreasure`) and for
-    /// `Explore` without an island.
+    /// Holds for `Explore` without an island, which has no target.
     fn select_action(ctx: &DecisionContext<'_>, state: State) -> Action {
         match state {
             State::Explore { island: Some(id) } => select_action_explore(ctx, ctx.world.islands(), id),
             State::GatherClue { island } => select_action_gather(ctx, island),
-            // `ReachTreasure` is not written yet, and `Explore` without an
-            // island has no target.
+            State::ReachTreasure { destination } => select_action_treasure(ctx, destination),
+            // `Explore` without an island has no target; the other states
+            // belong to other modules.
             _ => Action::Hold,
         }
     }
@@ -192,6 +194,41 @@ fn evaluate_gather(
     });
 }
 
+/// Proposes `ReachTreasure` for the treasure cell, once the Clues leave
+/// only one (`trusted_treasure`).
+///
+/// It is skipped if we are already on it, as the Brain then declares it,
+/// or if sailing there and declaring do not fit in the rounds left.
+///
+/// The utility has the same form and weights as in [`evaluate_explore`],
+/// with the highest benefit: winning is worth more than any Clue. The
+/// cost is the distance, a lower bound of the steps, compared with the
+/// rounds left; the risk is the one near the treasure cell.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
+fn evaluate_treasure(ctx: &DecisionContext<'_>, candidates: &mut Vec<StateEvaluation>) {
+    let Some(treasure) = ctx.trusted_treasure else {
+        return;
+    };
+
+    let position = ctx.snapshot.me().position();
+    let distance = position.distance(treasure);
+
+    if position == treasure || distance >= rounds_left(ctx) {
+        return;
+    }
+
+    let distance = i32::try_from(distance).unwrap_or(i32::MAX);
+    let cost = distance.saturating_mul(MAX_FACTOR) / i32::try_from(rounds_left(ctx)).unwrap_or(i32::MAX);
+    let risk = island_risk(ctx, &[treasure]);
+
+    let utility = W_BENEFIT * MAX_FACTOR - W_COST * cost - W_RISK * risk;
+
+    candidates.push(StateEvaluation {
+        state: State::ReachTreasure { destination: treasure },
+        utility,
+    });
+}
+
 /// Returns this round's action to explore `island`.
 ///
 /// Plans one route to the island and returns its first step, also
@@ -246,6 +283,40 @@ fn select_action_gather(ctx: &DecisionContext<'_>, island: IslandId) -> Action {
     }
 
     Action::Hold
+}
+
+/// Returns this round's action to reach the treasure at `destination`.
+///
+/// Plans one route to the cell and returns its first step, a move or a
+/// hold; the Brain declares the treasure once we are on it.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
+fn select_action_treasure(ctx: &DecisionContext<'_>, destination: Cell) -> Action {
+    // Visible ships block their cells only now: the routing lets us
+    // enter them from the next round, when they may have moved.
+    let occupied: Vec<Cell> = ctx.snapshot.visible_ships().iter().map(SeenShip::position).collect();
+
+    // No rock hits: one search for now. Weighing a rock needs a
+    // second search with rock hits allowed, to compare the two.
+    let params = SearchParams::from_world(ctx.world, ctx.snapshot, false);
+
+    let route = plan_route(
+        ctx.world.map(),
+        ctx.world.islands(),
+        ctx.snapshot.me().position(),
+        NavGoal::ReachCell(destination),
+        &occupied,
+        params,
+    );
+
+    match route.steps.first() {
+        Some(RouteStep::Move(cell)) => Action::Move { to: *cell },
+        // On the treasure: the Brain declares it before asking us (P0), so
+        // this should not happen.
+        None if route.status == RouteStatus::ReachedGoal => Action::Hold,
+        // A planned wait for the wind, no route before the round cap, or a
+        // partial plan that found no closer cell.
+        Some(RouteStep::Hold) | None => Action::Hold,
+    }
 }
 
 /// Rounds left before the round cap, the current one included.
