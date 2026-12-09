@@ -54,12 +54,12 @@ enum IslandStatus {
 pub(crate) struct ExplorationModule;
 
 impl DecisionModule for ExplorationModule {
-    /// Proposes the exploration states worth pursuing this round.
-    ///
-    /// For now, only `Explore`, one candidate per island
-    /// (see [`evaluate_explore`]).
+    /// Proposes `Explore` for each island worth visiting (see
+    /// [`evaluate_explore`]) and `GatherClue` for the island we are moored
+    /// at (see [`evaluate_gather`]).
     fn evaluate(ctx: &DecisionContext<'_>, _current: State, candidates: &mut Vec<StateEvaluation>) {
         evaluate_explore(ctx, ctx.world.islands(), candidates);
+        evaluate_gather(ctx, ctx.world.islands(), candidates);
     }
 
     /// Returns this round's action for an exploration state.
@@ -255,6 +255,70 @@ fn island_benefit(status: IslandStatus) -> Option<i32> {
         IslandStatus::ClueRefused => Some(BENEFIT_REFUSED),
         IslandStatus::Exhausted | IslandStatus::MoorRejected => None,
     }
+}
+
+/// Rounds still to wait at round `now`, from the last `WaitingForClue`:
+/// 0 if the island never asked us to wait, or the wait is over.
+///
+/// The wait may come from an earlier visit: leaving resets it, but the
+/// stats do not record when we moored. Then we wait longer than needed,
+/// until the island answers again.
+fn remaining_wait(stats: Option<&IslandStats>, now: Round) -> u32 {
+    stats
+        .and_then(|stats| stats.last_waiting())
+        .map_or(0, |wait| wait.value().saturating_sub(wait.age(now)))
+}
+
+/// Proposes `GatherClue` for the island we are moored at, if any.
+///
+/// The island is skipped if it has nothing more to offer (see
+/// [`island_status`]) or if the wait it asked for, plus the `AskClue`,
+/// does not fit in the rounds left before the round cap.
+///
+/// The utility has the same form and weights as in [`evaluate_explore`],
+/// so that the two compare: `B` is the same benefit, `C` grows with the
+/// rounds still to wait instead of the steps to sail, `R` is the risk
+/// near the island, where a moored ship cannot dodge.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
+fn evaluate_gather(
+    ctx: &DecisionContext<'_>,
+    islands: &HashMap<IslandId, Vec<Cell>>,
+    candidates: &mut Vec<StateEvaluation>,
+) {
+    let Some(island) = ctx.snapshot.me().moored_at() else {
+        return;
+    };
+
+    let Some(island_cells) = islands.get(&island) else {
+        return;
+    };
+
+    let stats = ctx.memory.island_stats(island);
+
+    let now = ctx.snapshot.round();
+    let Some(benefit) = island_benefit(island_status(stats, now)) else {
+        return;
+    };
+
+    let wait = remaining_wait(stats, now);
+    let rounds_left = ctx.world.params().round_cap.saturating_sub(now).saturating_add(1);
+
+    if wait.saturating_add(1) > rounds_left {
+        return;
+    }
+
+    let rounds_left = i32::try_from(rounds_left).unwrap_or(i32::MAX);
+    let wait = i32::try_from(wait).unwrap_or(i32::MAX);
+    let cost = wait.saturating_mul(MAX_FACTOR) / rounds_left;
+
+    let risk = island_risk(ctx, island_cells);
+
+    let utility = W_BENEFIT * benefit - W_COST * cost - W_RISK * risk;
+
+    candidates.push(StateEvaluation {
+        state: State::GatherClue { island },
+        utility,
+    });
 }
 
 #[cfg(test)]
