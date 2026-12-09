@@ -417,14 +417,24 @@ fn explore_does_not_enter_a_cell_taken_by_a_visible_ship() {
 /// Calls `f` with a context made of `world` and `snapshot`, an empty
 /// memory and no diplomacy.
 fn with_context<T>(world: &StaticWorld, snapshot: &GameSnapshot, f: impl FnOnce(&DecisionContext<'_>) -> T) -> T {
+    with_memory_context(world, snapshot, &ShipMemory::new(), f)
+}
+
+/// Calls `f` with a context made of `world`, `snapshot` and `memory`, and
+/// no diplomacy.
+fn with_memory_context<T>(
+    world: &StaticWorld,
+    snapshot: &GameSnapshot,
+    memory: &ShipMemory,
+    f: impl FnOnce(&DecisionContext<'_>) -> T,
+) -> T {
     let report = DiplomaticReport::default();
-    let memory = ShipMemory::new();
     let ctx = DecisionContext {
         world,
         snapshot,
         report: &report,
         observations: &[],
-        memory: &memory,
+        memory,
         trusted_treasure: None,
         deadline: Instant::now() + Duration::from_secs(1),
     };
@@ -472,7 +482,6 @@ fn module_select_action_holds_for_the_states_it_cannot_play_yet() {
     let snapshot = SnapshotBuilder::new().build();
     let states = [
         State::Explore { island: None },
-        State::GatherClue { island },
         State::ReachTreasure {
             destination: Cell { q: 5, r: 0 },
         },
@@ -655,4 +664,178 @@ fn explore_skips_exhausted_islands_and_prefers_unvisited_ones() {
 
     assert_eq!(proposed_islands(&candidates), vec![IslandId(1), IslandId(3)]);
     assert!(utility_of(&candidates, 3) > utility_of(&candidates, 1));
+}
+
+/// `ISLAND` asking us, in `round`, to wait `rounds` rounds.
+fn waiting(round: Round, rounds: u32) -> Observation {
+    island_event(round, IslandEvent::WaitingForClue { island: ISLAND, rounds })
+}
+
+/// The cell of `ISLAND` in the `GatherClue` tests, next to `ORIGIN`.
+const ISLAND_CELL: Cell = Cell { q: 1, r: 0 };
+
+/// A snapshot in `round` where we are at `ORIGIN`, moored at `moored_at`.
+fn moored_snapshot(round: Round, moored_at: Option<IslandId>) -> SnapshotBuilder {
+    SnapshotBuilder::new().round(round).moored_at(moored_at)
+}
+
+/// Runs `evaluate_gather` with `ISLAND` on `ISLAND_CELL` and returns what
+/// it proposed.
+fn evaluate_gather_with(world: &StaticWorld, snapshot: &GameSnapshot, memory: &ShipMemory) -> Vec<StateEvaluation> {
+    let islands = islands(&[(ISLAND.0, &[ISLAND_CELL])]);
+
+    with_memory_context(world, snapshot, memory, |ctx| {
+        let mut candidates = Vec::new();
+        evaluate_gather(ctx, &islands, &mut candidates);
+        candidates
+    })
+}
+
+/// The utility of the only candidate, which must be `GatherClue` at `ISLAND`.
+fn gather_utility(candidates: &[StateEvaluation]) -> i32 {
+    match candidates {
+        [candidate] if candidate.state == (State::GatherClue { island: ISLAND }) => candidate.utility,
+        other => panic!("expected only GatherClue at {ISLAND:?}, got {other:?}"),
+    }
+}
+
+/// Runs `select_action_gather` for `ISLAND`.
+fn gather_action(snapshot: &GameSnapshot, memory: &ShipMemory) -> Action {
+    let world = test_world(200);
+
+    with_memory_context(&world, snapshot, memory, |ctx| select_action_gather(ctx, ISLAND))
+}
+
+#[test]
+fn there_is_nothing_to_wait_without_a_wait() {
+    assert_eq!(remaining_wait(None, 20), 0);
+
+    let memory = memory_after(&[clue_received(5)]);
+    assert_eq!(remaining_wait(memory.island_stats(ISLAND), 20), 0);
+}
+
+#[test]
+fn the_wait_counts_down_from_what_the_island_said() {
+    let memory = memory_after(&[waiting(5, 4)]);
+    let stats = memory.island_stats(ISLAND);
+
+    assert_eq!(remaining_wait(stats, 5), 4);
+    assert_eq!(remaining_wait(stats, 6), 3);
+    assert_eq!(remaining_wait(stats, 9), 0);
+    assert_eq!(remaining_wait(stats, 30), 0, "no underflow once the wait is over");
+}
+
+#[test]
+fn gather_is_not_proposed_when_we_are_not_moored() {
+    let world = test_world(200);
+    let snapshot = moored_snapshot(20, None).build();
+
+    assert!(evaluate_gather_with(&world, &snapshot, &ShipMemory::new()).is_empty());
+}
+
+#[test]
+fn gather_is_proposed_for_the_island_we_are_moored_at() {
+    let world = test_world(200);
+    let snapshot = moored_snapshot(20, Some(ISLAND)).build();
+
+    let candidates = evaluate_gather_with(&world, &snapshot, &ShipMemory::new());
+
+    // No wait and no enemies: only the benefit counts.
+    assert_eq!(gather_utility(&candidates), W_BENEFIT * BENEFIT_UNVISITED);
+}
+
+#[test]
+fn gather_is_not_proposed_once_the_island_has_nothing_more() {
+    let world = test_world(200);
+    let snapshot = moored_snapshot(20, Some(ISLAND)).build();
+    let memory = memory_after(&[
+        clue_received(5),
+        island_event(6, IslandEvent::IslandOffersNothingMore { island: ISLAND }),
+    ]);
+
+    assert!(evaluate_gather_with(&world, &snapshot, &memory).is_empty());
+}
+
+#[test]
+fn gather_is_proposed_only_if_the_wait_and_the_ask_fit_before_the_round_cap() {
+    // Told in round 5 to wait 4 rounds: in round 6, 3 rounds are left to
+    // wait, then one to ask. Round 6 up to the cap must hold 4 rounds.
+    let memory = memory_after(&[waiting(5, 4)]);
+    let snapshot = moored_snapshot(6, Some(ISLAND)).build();
+
+    assert_eq!(evaluate_gather_with(&test_world(9), &snapshot, &memory).len(), 1);
+    assert!(evaluate_gather_with(&test_world(8), &snapshot, &memory).is_empty());
+}
+
+#[test]
+fn a_longer_wait_lowers_the_utility_of_gathering() {
+    let world = test_world(30);
+    let snapshot = moored_snapshot(6, Some(ISLAND)).build();
+    let short_wait = memory_after(&[waiting(5, 3)]);
+    let long_wait = memory_after(&[waiting(5, 12)]);
+
+    let short_utility = gather_utility(&evaluate_gather_with(&world, &snapshot, &short_wait));
+    let long_utility = gather_utility(&evaluate_gather_with(&world, &snapshot, &long_wait));
+
+    assert!(long_utility < short_utility);
+}
+
+#[test]
+fn enemy_near_the_island_lowers_the_utility_of_gathering() {
+    let world = test_world(200);
+    let calm = moored_snapshot(20, Some(ISLAND)).build();
+    let threatened = moored_snapshot(20, Some(ISLAND))
+        .add_visible_ship(ENEMY, Cell { q: 3, r: 0 }) // at BOMBARD_RANGE from ISLAND_CELL
+        .build();
+    let memory = ShipMemory::new();
+
+    let calm_utility = gather_utility(&evaluate_gather_with(&world, &calm, &memory));
+    let threatened_utility = gather_utility(&evaluate_gather_with(&world, &threatened, &memory));
+
+    assert!(threatened_utility < calm_utility);
+}
+
+#[test]
+fn gather_asks_for_the_clue_when_moored_and_not_waiting() {
+    let snapshot = moored_snapshot(20, Some(ISLAND)).build();
+
+    assert_eq!(gather_action(&snapshot, &ShipMemory::new()), Action::AskClue);
+}
+
+#[test]
+fn gather_holds_while_the_island_makes_us_wait_then_asks() {
+    let memory = memory_after(&[waiting(5, 4)]);
+
+    let waiting_snapshot = moored_snapshot(8, Some(ISLAND)).build();
+    assert_eq!(gather_action(&waiting_snapshot, &memory), Action::Hold);
+
+    let done_snapshot = moored_snapshot(9, Some(ISLAND)).build();
+    assert_eq!(gather_action(&done_snapshot, &memory), Action::AskClue);
+}
+
+#[test]
+fn gather_holds_unless_moored_at_its_island() {
+    let memory = ShipMemory::new();
+
+    for moored_at in [None, Some(IslandId(2))] {
+        let snapshot = moored_snapshot(20, moored_at).build();
+
+        assert_eq!(
+            gather_action(&snapshot, &memory),
+            Action::Hold,
+            "moored at {moored_at:?}"
+        );
+    }
+}
+
+#[test]
+fn module_select_action_gathers_the_clue_of_the_state() {
+    let world = world_on(test_map(&[(ISLAND_CELL, Terrain::Island(ISLAND))]), 200);
+    let snapshot = moored_snapshot(20, Some(ISLAND)).build();
+
+    let action = with_context(&world, &snapshot, |ctx| {
+        ExplorationModule::select_action(ctx, State::GatherClue { island: ISLAND })
+    });
+
+    assert_eq!(action, Action::AskClue);
 }
