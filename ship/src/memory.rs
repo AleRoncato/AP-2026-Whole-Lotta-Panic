@@ -187,7 +187,7 @@ fn sunk_ship_from_observation(observation: &Observation) -> Option<ShipId> {
             outcome: ShotOutcome::Kill,
         }) => Some(*target),
 
-        ObservationEvent::Navigation(NavigationEvent::RockStruck { ship, sunk: true }) => Some(*ship),
+        ObservationEvent::Navigation(NavigationEvent::RockStruck { ship, sunk: Some(true) }) => Some(*ship),
 
         _ => None,
     }
@@ -234,6 +234,7 @@ pub(crate) struct ShipMemory {
     action_history: Vec<Observed<Action>>,
     alliance_state: AllianceState,
     island_stats: BTreeMap<IslandId, IslandStats>,
+    rejection_history: Vec<Observed<views::Rejection>>,
 }
 
 impl ShipMemory {
@@ -263,6 +264,10 @@ impl ShipMemory {
 
     pub(crate) fn island_stats(&self, id: IslandId) -> Option<&IslandStats> {
         self.island_stats.get(&id)
+    }
+
+    pub(crate) fn rejection_history(&self) -> &[Observed<views::Rejection>] {
+        self.rejection_history.as_slice()
     }
 
     /// Updates per-island knowledge from observed events.
@@ -303,7 +308,7 @@ impl ShipMemory {
                     }
                 }
 
-                ObservationEvent::System(SystemEvent::ActionRejected) => {
+                ObservationEvent::System(SystemEvent::ActionRejected { .. }) => {
                     if let Some(expectation) = self.pending_expectation {
                         if expectation.round() == round {
                             if let ExpectationKind::Moor { island_id } = expectation.kind() {
@@ -318,6 +323,15 @@ impl ShipMemory {
                 }
 
                 _ => {}
+            }
+        }
+    }
+
+    fn update_rejection_history(&mut self, observations: &[Observation]) {
+        for elem in observations {
+            if let ObservationEvent::System(SystemEvent::ActionRejected { reason }) = elem.observation_event {
+                let observed = Observed::new(reason, elem.round);
+                self.rejection_history.push(observed)
             }
         }
     }
@@ -414,8 +428,10 @@ impl ShipMemory {
         if let Some(expectation) = self.pending_expectation {
             // A matching rejection takes precedence over state-based confirmation.
             for elem in observations {
-                if elem.observation_event == ObservationEvent::System(SystemEvent::ActionRejected)
-                    && elem.round == expectation.round
+                if matches!(
+                    elem.observation_event,
+                    ObservationEvent::System(SystemEvent::ActionRejected { .. })
+                ) && elem.round == expectation.round
                 {
                     self.clear_expectation();
                     return;
@@ -581,6 +597,7 @@ pub(crate) fn update_memory(
     memory.update_hull_history(snapshot);
     memory.update_alliance_state(snapshot, observations, my_id);
     memory.update_island_stats(observations);
+    memory.update_rejection_history(observations);
     memory.reconcile_expectation(snapshot, observations, my_id);
     memory.expire_expectation(snapshot.round());
     memory.cleanup_target(observations);
@@ -593,6 +610,7 @@ mod test_support {
     use super::*;
     use crate::world::CauseOfSinking;
     use crate::world::test_support::SnapshotBuilder;
+    use views::Rejection;
 
     #[test]
     fn construction_observed() {
@@ -986,8 +1004,9 @@ mod test_support {
         let mut memory = pending(kind);
         memory.set_target(ShipId(2));
         let snapshot = make_snapshot(11, 5);
-        let rejected = ObservationEvent::System(SystemEvent::ActionRejected);
-
+        let rejected = ObservationEvent::System(SystemEvent::ActionRejected {
+            reason: Rejection::OutOfRange,
+        });
         let memory = update_memory(&snapshot, &[observation(9, rejected.clone())], memory, ShipId(1));
         assert_eq!(memory.pending_expectation(), Some(&Expectation::new(10, kind)));
 
@@ -1159,7 +1178,7 @@ mod test_support {
             }),
             ObservationEvent::Navigation(NavigationEvent::RockStruck {
                 ship: target,
-                sunk: true,
+                sunk: Some(true),
             }),
         ];
         for event in events {
@@ -1207,7 +1226,7 @@ mod test_support {
             }),
             ObservationEvent::Navigation(NavigationEvent::RockStruck {
                 ship: target,
-                sunk: false,
+                sunk: Some(false),
             }),
         ];
         let mut memory = ShipMemory::new();
@@ -1779,7 +1798,12 @@ mod test_support {
 
         memory.record_expectation(Expectation::new(10, ExpectationKind::Moor { island_id: island }));
 
-        let observations = [observation(10, ObservationEvent::System(SystemEvent::ActionRejected))];
+        let observations = [observation(
+            10,
+            ObservationEvent::System(SystemEvent::ActionRejected {
+                reason: Rejection::NoBerth,
+            }),
+        )];
 
         let memory = update_memory(&make_snapshot(11, 6), &observations, memory, ShipId(1));
 
@@ -1794,7 +1818,12 @@ mod test_support {
     fn island_stats_ignores_unrelated_rejections() {
         let island = IslandId(1);
 
-        let rejection = [observation(10, ObservationEvent::System(SystemEvent::ActionRejected))];
+        let rejection = [observation(
+            10,
+            ObservationEvent::System(SystemEvent::ActionRejected {
+                reason: Rejection::NoBerth,
+            }),
+        )];
 
         let expectations = [
             None,
@@ -1813,5 +1842,63 @@ mod test_support {
 
             assert!(memory.island_stats.is_empty());
         }
+    }
+
+    #[test]
+    fn rejection_history_initially_empty() {
+        let memory = ShipMemory::new();
+
+        assert!(memory.rejection_history().is_empty());
+    }
+
+    #[test]
+    fn rejection_history_records_only_rejections() {
+        let observations = [
+            observation(
+                1,
+                ObservationEvent::System(SystemEvent::ActionRejected {
+                    reason: views::Rejection::NotANeighbour,
+                }),
+            ),
+            observation(1, ObservationEvent::Unknown),
+        ];
+
+        let memory = update_memory(&make_snapshot(2, 6), &observations, ShipMemory::new(), ShipId(1));
+
+        assert_eq!(
+            memory.rejection_history(),
+            &[Observed::new(views::Rejection::NotANeighbour, 1)]
+        );
+    }
+
+    #[test]
+    fn rejection_history_preserves_previous_rounds() {
+        let first = [observation(
+            1,
+            ObservationEvent::System(SystemEvent::ActionRejected {
+                reason: views::Rejection::AgainstTheWind,
+            }),
+        )];
+
+        let memory = update_memory(&make_snapshot(2, 6), &first, ShipMemory::new(), ShipId(1));
+
+        let second = [observation(
+            2,
+            ObservationEvent::System(SystemEvent::ActionRejected {
+                reason: views::Rejection::NoBerth,
+            }),
+        )];
+
+        let memory = update_memory(&make_snapshot(3, 6), &second, memory, ShipId(1));
+
+        let memory = update_memory(&make_snapshot(4, 6), &[], memory, ShipId(1));
+
+        assert_eq!(
+            memory.rejection_history(),
+            &[
+                Observed::new(views::Rejection::AgainstTheWind, 1),
+                Observed::new(views::Rejection::NoBerth, 2),
+            ]
+        );
     }
 }

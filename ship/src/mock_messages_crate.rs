@@ -7,9 +7,10 @@ use crate::world::{ObservationEvent, OwnState, SeenShip};
 
 use clue::Clue;
 use geometry::{Cell, DefaultMap, Direction};
-use shared::{IslandId, Params, Round, Seed, ShipId};
-
 use shared::TurnToken;
+use shared::{IslandId, Params, Round, Seed, ShipId};
+pub(crate) use views::Event;
+use views::{Rejection, ShipView};
 
 #[derive(Debug)]
 pub struct Welcome {
@@ -19,16 +20,6 @@ pub struct Welcome {
     pub map: DefaultMap,
     pub weather_seed: Seed,
 }
-
-#[derive(Debug)]
-pub(crate) struct ShipView {
-    pub me: OwnState,
-    pub visible_ships: Vec<SeenShip>,
-    pub visible_islands: Vec<IslandId>,
-    pub wind: Direction,
-}
-
-pub(crate) type Event = ObservationEvent;
 
 #[derive(Debug)]
 pub struct Letter {
@@ -67,30 +58,6 @@ pub enum Outcome {
     RoundCap { ranking: [ShipStanding; 6] },
 
     AllSunk { ranking: [ShipStanding; 6] },
-}
-
-#[non_exhaustive]
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Rejection {
-    WrongRound { open: Round },
-    StaleToken,
-    NotANeighbour,
-    OutsideArchipelago,
-    CellIsLand,
-    CellOccupied { by: ShipId },
-    AgainstTheWind,
-    NotAdjacentToIsland,
-    NoBerth,
-    IslandRefused,
-    NotMoored,
-    OutOfRange,
-    NotVisible,
-    NoSuchShip,
-    AlreadyAllied,
-    NoSuchProposal,
-    NotAllied,
-    TargetHasSunk,
-    TooMuchMail,
 }
 
 #[non_exhaustive]

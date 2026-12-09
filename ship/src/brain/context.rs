@@ -3,6 +3,7 @@ use std::time::Instant;
 use crate::clues::ClueInfos;
 use crate::diplomacy::DiplomaticReport;
 use crate::memory::ShipMemory;
+use crate::opponents::OpponentMemory;
 use crate::world::{GameSnapshot, Observation, StaticWorld};
 use geometry::Cell;
 
@@ -21,6 +22,10 @@ pub(crate) struct DecisionContext<'a> {
     /// What the Ship remembers from past rounds, already updated with
     /// the observations of this round.
     pub(crate) memory: &'a ShipMemory,
+
+    pub(crate) opponents: &'a OpponentMemory,
+
+    pub(crate) clues: &'a ClueInfos,
 
     /// The Treasure's cell, if the Clues we hold make it certain.
     ///

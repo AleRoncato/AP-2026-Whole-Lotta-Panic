@@ -1,15 +1,15 @@
 [workspace]
 members = ["admiralty", "cartographer", "chart", "harness", "islands", "ship"]
 resolver = "3"
-# prev version hash: 5a2c06158f32825cc7afe438b0e96615894d18be
+# prev version hash: 940ae812debc50841638c35f149efcbef7619202
 [workspace.dependencies]
-geometry = { package = "ap-2026-common-code-geometry", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "940ae812debc50841638c35f149efcbef7619202" }
-shared = { package = "ap-2026-common-code-shared", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "940ae812debc50841638c35f149efcbef7619202" }
-wind = { package = "ap-2026-common-code-wind", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "940ae812debc50841638c35f149efcbef7619202" }
-clue = { package = "ap-2026-common-code-clues", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "940ae812debc50841638c35f149efcbef7619202" }
-conformance = { package = "ap-2026-common-code-conformance", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "940ae812debc50841638c35f149efcbef7619202" }
-islandtrait = { package = "ap-2026-common-code-islandtrait", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "940ae812debc50841638c35f149efcbef7619202" }
-logging = { package = "ap-2026-common-code-logging", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "940ae812debc50841638c35f149efcbef7619202" }
-messages = { package = "ap-2026-common-code-messages", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "940ae812debc50841638c35f149efcbef7619202" }
-shiptrait = { package = "ap-2026-common-code-shiptrait", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "940ae812debc50841638c35f149efcbef7619202" }
-views = { package = "ap-2026-common-code-views", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "940ae812debc50841638c35f149efcbef7619202" }
+geometry = { package = "ap-2026-common-code-geometry", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "03a0a231da83879bd2f320f12f698bb3c9c9ff15" }
+shared = { package = "ap-2026-common-code-shared", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "03a0a231da83879bd2f320f12f698bb3c9c9ff15" }
+wind = { package = "ap-2026-common-code-wind", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "03a0a231da83879bd2f320f12f698bb3c9c9ff15" }
+clue = { package = "ap-2026-common-code-clues", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "03a0a231da83879bd2f320f12f698bb3c9c9ff15" }
+conformance = { package = "ap-2026-common-code-conformance", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "03a0a231da83879bd2f320f12f698bb3c9c9ff15" }
+islandtrait = { package = "ap-2026-common-code-islandtrait", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "03a0a231da83879bd2f320f12f698bb3c9c9ff15" }
+logging = { package = "ap-2026-common-code-logging", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "03a0a231da83879bd2f320f12f698bb3c9c9ff15" }
+messages = { package = "ap-2026-common-code-messages", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "03a0a231da83879bd2f320f12f698bb3c9c9ff15" }
+shiptrait = { package = "ap-2026-common-code-shiptrait", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "03a0a231da83879bd2f320f12f698bb3c9c9ff15" }
+views = { package = "ap-2026-common-code-views", git = "https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git", rev = "03a0a231da83879bd2f320f12f698bb3c9c9ff15" }

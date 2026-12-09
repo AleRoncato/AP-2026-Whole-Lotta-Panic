@@ -11,14 +11,15 @@ use crate::clues::ClueInfos;
 use crate::clues::DeclareDecision;
 use crate::diplomacy::Diplomacy;
 use crate::memory::{Expectation, ExpectationKind, ShipMemory, update_memory};
-use crate::mock_messages_crate::{AdmiraltyToShip, ShipToAdmiralty};
+use crate::mock_messages_crate::{AdmiraltyToShip, Letter, ShipToAdmiralty};
 use crate::opponents::OpponentMemory;
+use crate::routing::legal_moves;
 use crate::world::{
     CombatEvent, CommunicationEvent, GameSnapshot, IslandEvent, Observation, ObservationEvent, StaticWorld,
     SystemEvent, TreasureEvent, adapt_round_open, adapt_round_result, adapt_welcome,
 };
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender};
-use geometry::Cell;
+use geometry::{Cell, Map, Terrain};
 use shared::{IslandId, Round, ShipId};
 use std::time::{Duration, Instant};
 
@@ -45,6 +46,12 @@ enum AgentState {
     Terminated,
 }
 
+#[derive(Debug)]
+pub struct RoundPlan {
+    action: Action,
+    outbox: Vec<Letter>,
+}
+
 /// Coordinates the Ship subsystems.
 #[derive(Debug)]
 pub struct ShipAgent {
@@ -54,6 +61,7 @@ pub struct ShipAgent {
     opponents: OpponentMemory,
     clues: Option<ClueInfos>,
     state: AgentState,
+    known_mooring: Option<IslandId>,
     last_submitted_round: Option<Round>,
     latest_observations: Option<(Round, Vec<Observation>)>,
     pending_rejection: Option<Observation>,
@@ -61,6 +69,10 @@ pub struct ShipAgent {
     sender: Sender<ShipToAdmiralty>,
     last_opened_round: Option<Round>,
 }
+
+const MAX_LETTERS: usize = 3;
+const MAX_CLUES_PER_LETTER: usize = 4;
+const MAX_LETTER_CHARS: usize = 256;
 
 impl ShipAgent {
     /// Creates an uninitialized agent owning its channel endpoints.
@@ -74,12 +86,65 @@ impl ShipAgent {
             opponents: OpponentMemory::new(),
             clues: None,
             state: AgentState::AwaitingWelcome,
+            known_mooring: None,
             last_submitted_round: None,
             latest_observations: None,
             pending_rejection: None,
             sender,
             receiver,
             last_opened_round: None,
+        }
+    }
+
+    /// If everything goes wrong, this function tries to cover your ass
+    fn fallback_plan() -> RoundPlan {
+        RoundPlan {
+            action: Action::Hold,
+            outbox: Vec::new(),
+        }
+    }
+
+    /// Performs conservative action validation against the current snapshot.
+    /// The Chart remains authoritative during action execution.
+    fn is_action_valid(action: Action, world: &StaticWorld, snapshot: &GameSnapshot) -> bool {
+        let me = snapshot.me();
+
+        match action {
+            Action::Move { to } => legal_moves(world, snapshot).contains(&to),
+
+            Action::Moor { island } => me
+                .position()
+                .neighbours()
+                .iter()
+                .any(|cell| world.map().terrain(*cell) == Some(Terrain::Island(island))),
+
+            Action::AskClue => me.is_moored(),
+
+            Action::Bombard { target } => {
+                target != world.id()
+                    && snapshot
+                        .visible_ship(target)
+                        .is_some_and(|ship| me.position().distance(ship.position()) <= world.params().bombard_range)
+            }
+
+            Action::ProposeAlliance { to } => to != world.id() && world.contains_ship(to),
+
+            Action::AcceptAlliance { proposer } => {
+                proposer != world.id() && world.contains_ship(proposer) && me.ally().is_none()
+            }
+
+            Action::BreakAlliance => me.ally().is_some(),
+
+            Action::Declare | Action::Hold => true,
+        }
+    }
+
+    /// Replaces locally invalid actions with Hold.
+    fn validate_action(action: Action, world: &StaticWorld, snapshot: &GameSnapshot) -> Action {
+        if Self::is_action_valid(action, world, snapshot) {
+            action
+        } else {
+            Action::Hold
         }
     }
 
@@ -95,6 +160,21 @@ impl ShipAgent {
         } else {
             false
         }
+    }
+
+    fn sanitize_outbox(mut outbox: Vec<Letter>, world: &StaticWorld) -> Vec<Letter> {
+        outbox.retain(|c| c.to != world.id() && world.roster().contains(&c.to));
+
+        outbox.truncate(MAX_LETTERS);
+
+        for elem in outbox.iter_mut() {
+            elem.clues.truncate(MAX_CLUES_PER_LETTER);
+
+            if let Some((index, _)) = elem.text.char_indices().nth(MAX_LETTER_CHARS) {
+                elem.text.truncate(index);
+            }
+        }
+        outbox
     }
 
     /// Dispatches observations to the clue subsystem without consuming them.
@@ -142,7 +222,7 @@ impl ShipAgent {
     /// Updates persistent knowledge and prepares the current decision context.
     /// Returns None for an invalid local round or missing initialization.
     /// The deadline is a cooperative planning cutoff; Hold is temporary.
-    pub(crate) fn plan_round(&mut self, snapshot: &GameSnapshot, deadline: Instant) -> Option<Action> {
+    pub(crate) fn plan_round(&mut self, snapshot: &GameSnapshot, deadline: Instant) -> Option<RoundPlan> {
         if !self.can_submit_round(snapshot.round()) {
             return None;
         }
@@ -170,13 +250,25 @@ impl ShipAgent {
 
         Self::update_clues(clues, &obs);
 
+        if Instant::now() >= deadline {
+            return Some(Self::fallback_plan());
+        }
+
         let trusted_treasure = match clues.declare() {
             DeclareDecision::Certain(cell) => Some(cell),
             _ => None,
         };
 
+        if Instant::now() >= deadline {
+            return Some(Self::fallback_plan());
+        }
+
         // Evaluate diplomacy.
         let report = Diplomacy::assess();
+
+        if Instant::now() >= deadline {
+            return Some(Self::fallback_plan());
+        }
 
         // Build the decision context.
         let _context = DecisionContext {
@@ -185,13 +277,24 @@ impl ShipAgent {
             report: &report,
             observations: &obs,
             memory: &self.memory,
+            opponents: &self.opponents,
+            clues,
             trusted_treasure,
             deadline,
             clues,
         };
-        // TODO: Enable Brain once all decision modules are implemented.
-        // Some(self.brain.decide(&context))
-        Some(Action::Hold)
+        // TODO: Enable Brain once decision modules are complete.
+        // let action = self.brain.decide(&context);
+
+        let action = Action::Hold;
+
+        // TODO: Obtain outgoing letters from Diplomacy.
+        let outbox = Vec::new();
+
+        Some(RoundPlan {
+            action: Self::validate_action(action, world, snapshot),
+            outbox: Self::sanitize_outbox(outbox, world),
+        })
     }
 
     /// Records a submission after successful channel delivery, not acceptance.
@@ -236,6 +339,14 @@ impl ShipAgent {
     fn handle_round_result(&mut self, round: Round, mut observations: Vec<Observation>) -> bool {
         if !self.can_accept_result(round) {
             return false;
+        }
+
+        for observation in &observations {
+            if let ObservationEvent::Island(IslandEvent::Moored { ship, island }) = &observation.observation_event {
+                if self.world.as_ref().is_some_and(|world| world.id() == *ship) {
+                    self.known_mooring = Some(*island);
+                }
+            }
         }
 
         if let Some(obs) = self.pending_rejection.take() {
@@ -284,7 +395,7 @@ impl ShipAgent {
 
     /// Buffers a rejection for the current submitted round at most once.
     /// Does not allow resubmission; the agent still awaits RoundResult.
-    fn handle_rejected(&mut self, round: Round) -> bool {
+    fn handle_rejected(&mut self, round: Round, reason: views::Rejection) -> bool {
         if self.state != AgentState::AwaitingResult
             || self.last_submitted_round != Some(round)
             || self.pending_rejection.is_some()
@@ -295,7 +406,7 @@ impl ShipAgent {
 
         let obs = Observation {
             round,
-            observation_event: ObservationEvent::System(SystemEvent::ActionRejected),
+            observation_event: ObservationEvent::System(SystemEvent::ActionRejected { reason }),
         };
 
         self.pending_rejection = Some(obs);
@@ -305,6 +416,7 @@ impl ShipAgent {
     /// Marks the lifecycle as terminated and discards buffered observations.
     fn terminate(&mut self) {
         self.state = AgentState::Terminated;
+        self.known_mooring = None;
         self.latest_observations = None;
         self.pending_rejection = None;
     }
@@ -341,9 +453,25 @@ impl ShipAgent {
                     // Provisional 5 ms margin for submission, not a protocol guarantee.
                     let deadline = started_at + budget.saturating_sub(Duration::from_millis(5));
 
-                    let snapshot = adapt_round_open(round, deadline_ms, view);
+                    if !self.can_submit_round(round) {
+                        continue;
+                    }
 
-                    let Some(action) = self.plan_round(&snapshot, deadline) else {
+                    let Some(world) = self.world.as_ref() else {
+                        continue;
+                    };
+
+                    let Some(snapshot) = adapt_round_open(round, deadline_ms, view, world, self.known_mooring) else {
+                        // A sunk ship must not submit further actions.
+                        // Wait for the terminal protocol message.
+                        continue;
+                    };
+
+                    if !snapshot.me().is_moored() {
+                        self.known_mooring = None;
+                    }
+
+                    let Some(RoundPlan { action, outbox }) = self.plan_round(&snapshot, deadline) else {
                         continue;
                     };
 
@@ -351,7 +479,7 @@ impl ShipAgent {
                         round,
                         token,
                         action,
-                        outbox: Vec::new(),
+                        outbox,
                     };
 
                     let remaining = budget.saturating_sub(started_at.elapsed());
@@ -391,8 +519,8 @@ impl ShipAgent {
                     self.handle_round_result(round, observations);
                 }
 
-                AdmiraltyToShip::Rejected { round, reason: _ } => {
-                    self.handle_rejected(round);
+                AdmiraltyToShip::Rejected { round, reason } => {
+                    self.handle_rejected(round, reason);
                 }
 
                 AdmiraltyToShip::GameOver { .. } => {
@@ -412,6 +540,7 @@ mod tests {
     use crossbeam_channel::bounded;
     use geometry::{DefaultMap, Map, Terrain};
     use shared::Params;
+    use views::Rejection;
 
     const ME: ShipId = ShipId(1);
     const OTHER: ShipId = ShipId(2);
@@ -431,6 +560,13 @@ mod tests {
         ShipAgent::new(receiver, sender)
     }
 
+    fn assert_hold_plan(plan: Option<RoundPlan>) {
+        let plan = plan.expect("Expected a valid round plan");
+
+        assert_eq!(plan.action, Action::Hold);
+        assert!(plan.outbox.is_empty());
+    }
+
     fn ready_agent() -> ShipAgent {
         let mut agent = new_agent();
         assert!(agent.initialize_world(test_world()));
@@ -448,12 +584,13 @@ mod tests {
         assert!(agent.world.is_none());
         assert!(agent.clues.is_none());
         assert!(agent.memory.action_history().is_empty());
-        assert_eq!(
-            agent.plan_round(&SnapshotBuilder::new().build(), decision_deadline()),
-            None
+        assert!(
+            agent
+                .plan_round(&SnapshotBuilder::new().build(), decision_deadline())
+                .is_none()
         );
         assert!(!agent.handle_round_result(1, Vec::new()));
-        assert!(!agent.handle_rejected(1));
+        assert!(!agent.handle_rejected(1, Rejection::NotANeighbour));
     }
 
     #[test]
@@ -471,7 +608,7 @@ mod tests {
     fn planning_updates_hull_without_recording_submission() {
         let mut agent = ready_agent();
         let snapshot = SnapshotBuilder::new().round(1).hull(4).build();
-        assert_eq!(agent.plan_round(&snapshot, decision_deadline()), Some(Action::Hold));
+        assert_hold_plan(agent.plan_round(&snapshot, decision_deadline()));
         assert_eq!(agent.state, AgentState::Ready);
         let hull = agent.memory.hull_history();
         assert_eq!(hull.len(), 1);
@@ -492,7 +629,11 @@ mod tests {
         assert_eq!((*last.value(), last.round()), (Action::Hold, 1));
         assert!(!agent.record_submission(Action::Hold, &snapshot));
         assert_eq!(agent.memory.action_history().len(), 1);
-        assert_eq!(agent.plan_round(&snapshot, decision_deadline()), None);
+        assert!(
+            agent
+                .plan_round(&SnapshotBuilder::new().build(), decision_deadline())
+                .is_none()
+        );
     }
 
     #[test]
@@ -514,7 +655,7 @@ mod tests {
     fn next_round_consumes_previous_observations() {
         let mut agent = ready_agent();
         let first = SnapshotBuilder::new().build();
-        assert_eq!(agent.plan_round(&first, decision_deadline()), Some(Action::Hold));
+        assert_hold_plan(agent.plan_round(&first, decision_deadline()));
         assert!(agent.record_submission(Action::Hold, &first));
         let proposal = Observation {
             round: 1,
@@ -522,7 +663,7 @@ mod tests {
         };
         assert!(agent.handle_round_result(1, vec![proposal]));
         let second = SnapshotBuilder::new().round(2).hull(5).build();
-        assert_eq!(agent.plan_round(&second, decision_deadline()), Some(Action::Hold));
+        assert_hold_plan(agent.plan_round(&second, decision_deadline()));
         assert!(agent.latest_observations.is_none());
         assert!(agent.memory.alliance_state().has_incoming_proposal(OTHER));
         assert_eq!(agent.memory.hull_history().len(), 2);
@@ -541,9 +682,9 @@ mod tests {
                 destination: NEXT
             })
         );
-        assert!(!agent.handle_rejected(2));
-        assert!(agent.handle_rejected(1));
-        assert!(!agent.handle_rejected(1));
+        assert!(!agent.handle_rejected(2, Rejection::RoundError));
+        assert!(agent.handle_rejected(1, Rejection::NotANeighbour));
+        assert!(!agent.handle_rejected(1, Rejection::AgainstTheWind));
         assert_eq!(agent.state, AgentState::AwaitingResult);
         assert!(agent.handle_round_result(1, Vec::new()));
         assert!(agent.pending_rejection.is_none());
@@ -551,12 +692,21 @@ mod tests {
         assert_eq!(observations.len(), 1);
         assert_eq!(
             observations[0].observation_event,
-            ObservationEvent::System(SystemEvent::ActionRejected)
+            ObservationEvent::System(SystemEvent::ActionRejected {
+                reason: Rejection::NotANeighbour,
+            })
         );
         let second = SnapshotBuilder::new().round(2).build();
-        assert_eq!(agent.plan_round(&second, decision_deadline()), Some(Action::Hold));
+        assert_hold_plan(agent.plan_round(&second, decision_deadline()));
         assert!(agent.memory.pending_expectation().is_none());
         assert_eq!(agent.memory.action_history().len(), 1);
+
+        let history = agent.memory.rejection_history();
+
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].round(), 1);
+
+        assert_eq!(*history[0].value(), views::Rejection::NotANeighbour);
     }
 
     #[test]
@@ -568,7 +718,7 @@ mod tests {
         assert!(agent.last_submitted_round.is_none());
         assert!(agent.memory.action_history().is_empty());
         assert!(agent.memory.pending_expectation().is_none());
-        assert!(!agent.handle_rejected(1));
+        assert!(!agent.handle_rejected(1, Rejection::RoundError));
         assert!(agent.handle_round_result(1, Vec::new()));
         assert!(agent.can_submit_round(2));
     }
@@ -712,12 +862,303 @@ mod tests {
     fn terminate_clears_buffers_and_prevents_further_rounds() {
         let mut agent = ready_agent();
         assert!(agent.record_submission(Action::Hold, &SnapshotBuilder::new().build()));
-        assert!(agent.handle_rejected(1));
+        assert!(agent.handle_rejected(1, Rejection::RoundError));
         agent.terminate();
         assert_eq!(agent.state, AgentState::Terminated);
         assert!(agent.pending_rejection.is_none());
         assert!(agent.latest_observations.is_none());
         assert!(!agent.can_submit_round(2));
         assert!(!agent.initialize_world(test_world()));
+    }
+
+    #[test]
+    fn validation_allows_hold_and_declare() {
+        let world = test_world();
+        let snapshot = SnapshotBuilder::new().build();
+
+        for action in [Action::Hold, Action::Declare] {
+            assert!(ShipAgent::is_action_valid(action, &world, &snapshot));
+        }
+    }
+
+    #[test]
+    fn validation_rejects_non_adjacent_move() {
+        let world = test_world();
+        let snapshot = SnapshotBuilder::new().build();
+
+        assert!(!ShipAgent::is_action_valid(
+            Action::Move {
+                to: Cell { q: 4, r: 0 },
+            },
+            &world,
+            &snapshot,
+        ));
+    }
+
+    #[test]
+    fn validation_checks_mooring_for_clue_requests() {
+        let world = test_world();
+
+        let afloat = SnapshotBuilder::new().build();
+
+        let moored = SnapshotBuilder::new().moored_at(Some(ISLAND)).build();
+
+        assert!(!ShipAgent::is_action_valid(Action::AskClue, &world, &afloat));
+
+        assert!(ShipAgent::is_action_valid(Action::AskClue, &world, &moored));
+    }
+
+    #[test]
+    fn validation_rejects_invisible_bombardment() {
+        let world = test_world();
+        let snapshot = SnapshotBuilder::new().build();
+
+        assert!(!ShipAgent::is_action_valid(
+            Action::Bombard { target: OTHER },
+            &world,
+            &snapshot,
+        ));
+    }
+
+    #[test]
+    fn validation_rejects_self_alliance() {
+        let world = test_world();
+        let snapshot = SnapshotBuilder::new().build();
+
+        assert!(!ShipAgent::is_action_valid(
+            Action::ProposeAlliance { to: ME },
+            &world,
+            &snapshot,
+        ));
+    }
+
+    #[test]
+    fn validation_falls_back_to_hold() {
+        let world = test_world();
+        let snapshot = SnapshotBuilder::new().build();
+
+        assert_eq!(
+            ShipAgent::validate_action(Action::AskClue, &world, &snapshot,),
+            Action::Hold,
+        );
+    }
+
+    fn make_letter(to: ShipId, text: &str) -> Letter {
+        Letter {
+            to,
+            clues: Vec::new(),
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn outbox_filters_invalid_recipients() {
+        let world = test_world();
+
+        let outbox = vec![
+            make_letter(ME, "self"),
+            make_letter(ShipId(99), "unknown"),
+            make_letter(OTHER, "valid"),
+        ];
+
+        let result = ShipAgent::sanitize_outbox(outbox, &world);
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].to, OTHER);
+        assert_eq!(result[0].text, "valid");
+    }
+
+    #[test]
+    fn outbox_truncates_clues() {
+        let world = test_world();
+
+        let clues: Vec<Clue> = (0..6).map(|radius| Clue::Within { centre: ORIGIN, radius }).collect();
+
+        let expected = clues[..MAX_CLUES_PER_LETTER].to_vec();
+
+        let outbox = vec![Letter {
+            to: OTHER,
+            clues,
+            text: String::new(),
+        }];
+
+        let result = ShipAgent::sanitize_outbox(outbox, &world);
+
+        assert_eq!(result[0].clues, expected);
+    }
+
+    #[test]
+    fn outbox_truncates_text_safely() {
+        let world = test_world();
+
+        for character in ["a", "è", "🏴"] {
+            let text = character.repeat(300);
+            let outbox = vec![make_letter(OTHER, &text)];
+
+            let result = ShipAgent::sanitize_outbox(outbox, &world);
+
+            assert_eq!(result[0].text.chars().count(), MAX_LETTER_CHARS);
+
+            assert_eq!(result[0].text, character.repeat(MAX_LETTER_CHARS));
+        }
+    }
+
+    #[test]
+    fn outbox_preserves_valid_payload() {
+        let world = test_world();
+
+        for length in [0, 100, MAX_LETTER_CHARS] {
+            let text = "a".repeat(length);
+            let outbox = vec![make_letter(OTHER, &text)];
+
+            let result = ShipAgent::sanitize_outbox(outbox, &world);
+
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].to, OTHER);
+            assert_eq!(result[0].text, text);
+        }
+    }
+
+    #[test]
+    fn outbox_handles_empty_input() {
+        let world = test_world();
+
+        assert!(ShipAgent::sanitize_outbox(Vec::new(), &world).is_empty());
+    }
+
+    #[test]
+    fn deadline_fallback_plan_is_safe() {
+        let plan = ShipAgent::fallback_plan();
+
+        assert_eq!(plan.action, Action::Hold);
+        assert!(plan.outbox.is_empty());
+    }
+
+    #[test]
+    fn deadline_expired_returns_fallback() {
+        let mut agent = ready_agent();
+        let snapshot = SnapshotBuilder::new().build();
+
+        let plan = agent
+            .plan_round(&snapshot, Instant::now())
+            .expect("Expected fallback plan");
+
+        assert_eq!(plan.action, Action::Hold);
+        assert!(plan.outbox.is_empty());
+
+        assert_eq!(agent.state, AgentState::Ready);
+        assert!(agent.memory.action_history().is_empty());
+        assert!(agent.last_submitted_round.is_none());
+    }
+
+    #[test]
+    fn deadline_expired_still_updates_memory() {
+        let mut agent = ready_agent();
+
+        let snapshot = SnapshotBuilder::new().round(1).hull(4).build();
+
+        assert_hold_plan(agent.plan_round(&snapshot, Instant::now()));
+
+        let history = agent.memory.hull_history();
+
+        assert_eq!(history.len(), 1);
+        assert_eq!(*history[0].value(), 4);
+        assert_eq!(history[0].round(), 1);
+    }
+
+    #[test]
+    fn deadline_expired_preserves_observations() {
+        use crate::world::CauseOfSinking;
+
+        let mut agent = ready_agent();
+
+        // Round 1
+        let first = SnapshotBuilder::new().round(1).build();
+
+        assert_hold_plan(agent.plan_round(&first, decision_deadline()));
+
+        assert!(agent.record_submission(Action::Hold, &first));
+
+        let clue = Clue::Within {
+            centre: ORIGIN,
+            radius: 1,
+        };
+
+        let observations = vec![
+            Observation {
+                round: 1,
+                observation_event: ObservationEvent::Island(IslandEvent::ClueReceived { island: ISLAND, clue }),
+            },
+            Observation {
+                round: 1,
+                observation_event: ObservationEvent::Combat(CombatEvent::Sunk {
+                    ship: OTHER,
+                    cause: CauseOfSinking::RockStruck,
+                }),
+            },
+        ];
+
+        assert!(agent.handle_round_result(1, observations));
+
+        // Round 2 with expired deadline
+        let second = SnapshotBuilder::new().round(2).hull(5).build();
+
+        assert_hold_plan(agent.plan_round(&second, Instant::now()));
+
+        // Observations must have been consumed.
+        assert!(agent.latest_observations.is_none());
+
+        // Memory must have registered the clue.
+        let stats = agent.memory.island_stats(ISLAND).expect("Expected island statistics");
+
+        let observed_clue = stats.last_clue().expect("Expected recorded clue");
+
+        assert_eq!(*observed_clue.value(), clue);
+        assert_eq!(observed_clue.round(), 1);
+
+        // Opponent memory must have registered the sinking.
+        let opponent = agent
+            .opponents
+            .get_opponent(OTHER)
+            .expect("Expected registered opponent");
+
+        assert!(opponent.is_sunk());
+
+        // Clue knowledge must have been updated.
+        let clues = agent.clues.as_ref().expect("Expected initialized clues");
+
+        assert_eq!(clues.verified_clues.get(&ISLAND), Some(&clue));
+
+        // Multiple candidates must remain.
+        assert!(clues.candidates_cells.len() > 1);
+
+        // Expensive ranking must have been skipped.
+        assert!(clues.ranking.is_none());
+
+        // No additional submission has been recorded.
+        assert_eq!(agent.memory.hull_history().len(), 2);
+        assert_eq!(agent.memory.action_history().len(), 1);
+    }
+
+    #[test]
+    fn deadline_expired_does_not_override_invalid_round() {
+        let snapshot = SnapshotBuilder::new().build();
+
+        // Agent not initialized.
+        let mut agent = new_agent();
+
+        assert!(agent.plan_round(&snapshot, Instant::now()).is_none());
+
+        // Invalid round number.
+        let mut agent = ready_agent();
+
+        let invalid = SnapshotBuilder::new().round(0).build();
+
+        assert!(agent.plan_round(&invalid, Instant::now()).is_none());
+
+        // Already submitted round.
+        assert!(agent.record_submission(Action::Hold, &snapshot));
+
+        assert!(agent.plan_round(&snapshot, Instant::now()).is_none());
     }
 }

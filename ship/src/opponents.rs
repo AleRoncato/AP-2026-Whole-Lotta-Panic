@@ -343,7 +343,7 @@ impl OpponentMemory {
     }
 
     fn process_navigation(&mut self, event: &NavigationEvent, round: Round) {
-        if let NavigationEvent::RockStruck { ship, sunk: true } = event {
+        if let NavigationEvent::RockStruck { ship, sunk: Some(true) } = event {
             self.record_sinking(*ship, round);
         }
     }
@@ -932,7 +932,7 @@ mod tests {
                 victim: ship,
                 outcome: ObservedResult::Killed,
             }),
-            ObservationEvent::Navigation(NavigationEvent::RockStruck { ship, sunk: true }),
+            ObservationEvent::Navigation(NavigationEvent::RockStruck { ship, sunk: Some(true) }),
         ];
         for event in events {
             let mut memory = OpponentMemory::new();
@@ -970,7 +970,10 @@ mod tests {
                 victim: ship,
                 outcome: ObservedResult::Unknown,
             }),
-            ObservationEvent::Navigation(NavigationEvent::RockStruck { ship, sunk: false }),
+            ObservationEvent::Navigation(NavigationEvent::RockStruck {
+                ship,
+                sunk: Some(false),
+            }),
         ];
         for event in events {
             memory.process_observation(&Observation {

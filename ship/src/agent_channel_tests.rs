@@ -28,12 +28,14 @@
 
 use super::OwnState;
 use crate::agent::{Action, ShipAgent};
-use crate::mock_messages_crate::{AdmiraltyToShip, EndReason, Rejection, ShipToAdmiralty, ShipView, Welcome};
+use crate::mock_messages_crate::{AdmiraltyToShip, EndReason, ShipToAdmiralty, Welcome};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 use geometry::{Cell, DefaultMap, Direction, Map, Terrain};
 use shared::{Params, Round, ShipId, TurnToken};
+use std::collections::{BTreeMap, BTreeSet};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+use views::{KeyedSource, Rejection, ShipStatus, ShipView};
 
 const WAIT: Duration = Duration::from_secs(10);
 const ROUND_BUDGET_MS: u32 = 5_000;
@@ -49,17 +51,44 @@ fn welcome() -> AdmiraltyToShip {
     })
 }
 
+#[derive(Debug)]
+struct TestShipPositions {
+    positions: BTreeMap<ShipId, Option<Cell>>,
+}
+
+impl KeyedSource for TestShipPositions {
+    type Key = ShipId;
+    type Value = Option<Cell>;
+
+    fn iter(&self) -> Box<dyn Iterator<Item = (ShipId, &Option<Cell>)> + '_> {
+        Box::new(self.positions.iter().map(|(id, cell)| (*id, cell)))
+    }
+
+    fn get(&self, key: ShipId) -> &Option<Cell> {
+        self.positions.get(&key).unwrap_or(&None)
+    }
+}
+
 fn view() -> ShipView {
+    let position = Cell { q: 0, r: 0 };
+
+    let mut positions = BTreeMap::new();
+
+    for id in 1..=6 {
+        positions.insert(ShipId(id), None);
+    }
+
+    positions.insert(ShipId(1), Some(position));
+
     ShipView {
-        me: OwnState {
-            position: Cell { q: 0, r: 0 },
+        ship_position: Box::new(TestShipPositions { positions }),
+        ship_status: ShipStatus::Afloat {
+            position,
             hull: 6,
+            moored: false,
             ally: None,
-            moored_at: None,
+            owned_clues: BTreeSet::new(),
         },
-        visible_ships: Vec::new(),
-        visible_islands: Vec::new(),
-        wind: Direction::West,
     }
 }
 
@@ -162,7 +191,7 @@ fn agent_does_not_resubmit_after_rejection_or_duplicate_open() {
     tx.send_timeout(
         AdmiraltyToShip::Rejected {
             round: 1,
-            reason: Rejection::StaleToken,
+            reason: Rejection::NotANeighbour,
         },
         WAIT,
     )
@@ -203,4 +232,119 @@ fn agent_terminates_when_outbound_channel_disconnects() {
     // Keep the inbound channel alive so only the failed send causes shutdown.
     done_rx.recv_timeout(WAIT).expect("agent must stop after failed send");
     handle.join().expect("agent thread must not panic");
+}
+
+#[test]
+fn agent_recovers_after_full_channel_timeout() {
+    // Rendezvous channel for synchronization.
+    let (to_ship, ship_rx) = bounded(0);
+
+    // Outbound channel with only one available slot.
+    let (ship_tx, from_ship) = bounded(1);
+
+    // Fill the outbound channel before starting the agent.
+    ship_tx
+        .send(ShipToAdmiralty::Submit {
+            round: 0,
+            token: TurnToken::new(0),
+            action: Action::Hold,
+            outbox: Vec::new(),
+        })
+        .expect("fill outbound channel");
+
+    let agent = ShipAgent::new(ship_rx, ship_tx);
+    let handle = thread::spawn(move || agent.run());
+
+    to_ship.send_timeout(welcome(), WAIT).unwrap();
+
+    // Round 1: the outbound channel is full.
+    open_round(&to_ship, 1, 500);
+
+    // With bounded(0), this synchronizes with the agent
+    // after its submission attempt.
+    finish_round(&to_ship, 1);
+
+    // Remove the initial placeholder.
+    expect_hold(&from_ship, 0);
+
+    // Round 2: the channel is available again.
+    open_round(&to_ship, 2, ROUND_BUDGET_MS);
+
+    expect_hold(&from_ship, 2);
+
+    finish_round(&to_ship, 2);
+
+    end_game(to_ship, &from_ship, handle, 2);
+}
+
+#[test]
+fn adapter_round_open_preserves_ship_state() {
+    let AdmiraltyToShip::Welcome(data) = welcome() else {
+        panic!("Expected Welcome");
+    };
+
+    let world = super::adapt_welcome(data);
+
+    let origin = Cell { q: 0, r: 0 };
+    let enemy_cell = Cell { q: 1, r: 0 };
+    let island = shared::IslandId(1);
+
+    let positions = BTreeMap::from([
+        (ShipId(1), Some(origin)),
+        (ShipId(2), Some(enemy_cell)),
+        (ShipId(3), None),
+    ]);
+
+    let clue = clue::Clue::Within {
+        centre: origin,
+        radius: 2,
+    };
+
+    let view = ShipView {
+        ship_position: Box::new(TestShipPositions { positions }),
+        ship_status: ShipStatus::Afloat {
+            position: origin,
+            hull: 4,
+            moored: true,
+            ally: Some(ShipId(2)),
+            owned_clues: BTreeSet::from([clue]),
+        },
+    };
+
+    let snapshot = super::adapt_round_open(7, 500, view, &world, Some(island)).unwrap();
+
+    assert_eq!(snapshot.round(), 7);
+    assert_eq!(snapshot.deadline_ms(), 500);
+
+    assert_eq!(snapshot.me().position(), origin);
+    assert_eq!(snapshot.me().hull(), 4);
+    assert!(snapshot.me().is_moored());
+    assert_eq!(snapshot.me().moored_at(), Some(island));
+    assert_eq!(snapshot.me().ally(), Some(ShipId(2)));
+
+    assert!(snapshot.me().owned_clues().contains(&clue));
+
+    assert_eq!(snapshot.visible_ships().len(), 1);
+    assert!(snapshot.is_ship_visible(ShipId(2)));
+    assert!(!snapshot.is_ship_visible(ShipId(1)));
+    assert!(!snapshot.is_ship_visible(ShipId(3)));
+
+    assert_eq!(snapshot.wind(), wind::wind_at(world.weather_seed(), 7));
+}
+#[test]
+fn adapter_round_open_rejects_sunk_ship() {
+    let AdmiraltyToShip::Welcome(data) = welcome() else {
+        panic!("Expected Welcome");
+    };
+
+    let world = super::adapt_welcome(data);
+
+    let mut sunk_view = view();
+
+    sunk_view.ship_status = ShipStatus::Sunk {
+        sunk_round: 6,
+        full_strength_clues_at_sinking: 0,
+    };
+
+    assert!(super::adapt_round_open(7, 500, sunk_view, &world, None,).is_none());
 }
