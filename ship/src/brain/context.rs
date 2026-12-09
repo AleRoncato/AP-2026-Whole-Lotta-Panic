@@ -25,8 +25,6 @@ pub(crate) struct DecisionContext<'a> {
 
     pub(crate) opponents: &'a OpponentMemory,
 
-    pub(crate) clues: &'a ClueInfos,
-
     /// The Treasure's cell, if the Clues we hold make it certain.
     ///
     /// Comes from the Clue tracker (`DeclareDecision::Certain`); `None` when
