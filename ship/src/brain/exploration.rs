@@ -104,9 +104,6 @@ fn evaluate_explore(
         .saturating_sub(ctx.snapshot.round())
         .saturating_add(1);
     let now = ctx.snapshot.round();
-    let bombard_range = ctx.world.params().bombard_range;
-    let my_id = ctx.world.id();
-    let ally = me.ally();
 
     // Sorting by ids to keep a deterministic order, as the HashMap
     // does not keep a fixed order.
@@ -133,26 +130,11 @@ fn evaluate_explore(
             continue;
         }
 
+        let risk = island_risk(ctx, cells);
+
         let steps = i32::try_from(steps).unwrap_or(i32::MAX);
         let rounds_left = i32::try_from(rounds_left).unwrap_or(i32::MAX);
         let cost = steps.saturating_mul(MAX_FACTOR) / rounds_left;
-
-        // Enemies seen this round within bombard range of the island.
-        let enemies_near = ctx
-            .snapshot
-            .visible_ships()
-            .iter()
-            .filter(|ship| ship.id() != my_id && Some(ship.id()) != ally)
-            .filter(|ship| {
-                cells
-                    .iter()
-                    .any(|&cell| cell.distance(ship.position()) <= bombard_range)
-            })
-            .count();
-
-        let enemies_near = i32::try_from(enemies_near).unwrap_or(i32::MAX);
-
-        let risk = enemies_near.saturating_mul(RISK_PER_ENEMY).min(MAX_FACTOR);
 
         let utility = W_BENEFIT * benefit - W_COST * cost - W_RISK * risk;
 
@@ -161,6 +143,32 @@ fn evaluate_explore(
             utility,
         });
     }
+}
+
+/// Risk of staying near an island with these cells, from 0 to
+/// `MAX_FACTOR`: `RISK_PER_ENEMY` for each ship seen this round within
+/// bombard range of a cell, ourselves and our ally excluded. Ships out of
+/// sight are unknown, so the risk may be higher than this.
+fn island_risk(ctx: &DecisionContext<'_>, cells: &[Cell]) -> i32 {
+    let my_id = ctx.world.id();
+    let bombard_range = ctx.world.params().bombard_range;
+    let ally = ctx.snapshot.me().ally();
+
+    let enemies_near = ctx
+        .snapshot
+        .visible_ships()
+        .iter()
+        .filter(|ship| ship.id() != my_id && Some(ship.id()) != ally)
+        .filter(|ship| {
+            cells
+                .iter()
+                .any(|&cell| cell.distance(ship.position()) <= bombard_range)
+        })
+        .count();
+
+    let enemies_near = i32::try_from(enemies_near).unwrap_or(i32::MAX);
+
+    enemies_near.saturating_mul(RISK_PER_ENEMY).min(MAX_FACTOR)
 }
 
 // TODO: after a refused Moor, Explore proposes the same island again
