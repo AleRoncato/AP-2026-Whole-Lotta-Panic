@@ -190,6 +190,22 @@ fn island_is_proposed_only_if_reaching_and_mooring_fit_before_the_round_cap() {
 }
 
 #[test]
+fn an_island_out_of_time_does_not_hide_the_next_ones() {
+    // Islands are visited in id order: the first one does not fit before
+    // the round cap, the next one does, and must still be proposed.
+    let world = test_world(10);
+    let snapshot = SnapshotBuilder::new().round(1).build();
+    let islands = islands(&[
+        (1, &[Cell { q: -11, r: 0 }]), // 10 steps
+        (2, &[Cell { q: 10, r: 0 }]),  // 9 steps
+    ]);
+
+    let candidates = evaluate(&world, &snapshot, &islands);
+
+    assert_eq!(proposed_islands(&candidates), vec![IslandId(2)]);
+}
+
+#[test]
 fn in_the_last_round_only_an_island_already_next_to_us_is_proposed() {
     let world = test_world(10);
     let snapshot = SnapshotBuilder::new().round(10).build();
