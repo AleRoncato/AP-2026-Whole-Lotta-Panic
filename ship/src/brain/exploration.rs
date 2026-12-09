@@ -139,30 +139,56 @@ fn evaluate_explore(
     }
 }
 
-/// Risk of staying near an island with these cells, from 0 to
-/// `MAX_FACTOR`: `RISK_PER_ENEMY` for each ship seen this round within
-/// bombard range of a cell, ourselves and our ally excluded. Ships out of
-/// sight are unknown, so the risk may be higher than this.
-fn island_risk(ctx: &DecisionContext<'_>, cells: &[Cell]) -> i32 {
-    let my_id = ctx.world.id();
-    let bombard_range = ctx.world.params().bombard_range;
-    let ally = ctx.snapshot.me().ally();
+/// Proposes `GatherClue` for the island we are moored at, if any.
+///
+/// The island is skipped if it has nothing more to offer (see
+/// [`island_status`]) or if the wait it asked for, plus the `AskClue`,
+/// does not fit in the rounds left before the round cap.
+///
+/// The utility has the same form and weights as in [`evaluate_explore`],
+/// so that the two compare: `B` is the same benefit, `C` grows with the
+/// rounds still to wait instead of the steps to sail, `R` is the risk
+/// near the island, where a moored ship cannot dodge.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
+fn evaluate_gather(
+    ctx: &DecisionContext<'_>,
+    islands: &HashMap<IslandId, Vec<Cell>>,
+    candidates: &mut Vec<StateEvaluation>,
+) {
+    let Some(island) = ctx.snapshot.me().moored_at() else {
+        return;
+    };
 
-    let enemies_near = ctx
-        .snapshot
-        .visible_ships()
-        .iter()
-        .filter(|ship| ship.id() != my_id && Some(ship.id()) != ally)
-        .filter(|ship| {
-            cells
-                .iter()
-                .any(|&cell| cell.distance(ship.position()) <= bombard_range)
-        })
-        .count();
+    let Some(island_cells) = islands.get(&island) else {
+        return;
+    };
 
-    let enemies_near = i32::try_from(enemies_near).unwrap_or(i32::MAX);
+    let stats = ctx.memory.island_stats(island);
 
-    enemies_near.saturating_mul(RISK_PER_ENEMY).min(MAX_FACTOR)
+    let now = ctx.snapshot.round();
+    let Some(benefit) = island_benefit(island_status(stats, now)) else {
+        return;
+    };
+
+    let wait = remaining_wait(stats, now);
+    let rounds_left = rounds_left(ctx);
+
+    if wait.saturating_add(1) > rounds_left {
+        return;
+    }
+
+    let rounds_left = i32::try_from(rounds_left).unwrap_or(i32::MAX);
+    let wait = i32::try_from(wait).unwrap_or(i32::MAX);
+    let cost = wait.saturating_mul(MAX_FACTOR) / rounds_left;
+
+    let risk = island_risk(ctx, island_cells);
+
+    let utility = W_BENEFIT * benefit - W_COST * cost - W_RISK * risk;
+
+    candidates.push(StateEvaluation {
+        state: State::GatherClue { island },
+        utility,
+    });
 }
 
 /// Returns this round's action to explore `island`.
@@ -203,6 +229,41 @@ fn select_action_explore(
         // partial plan that found no closer cell.
         Some(RouteStep::Hold) | None => Action::Hold,
     }
+}
+
+/// Rounds left before the round cap, the current one included.
+fn rounds_left(ctx: &DecisionContext<'_>) -> u32 {
+    ctx.world
+        .params()
+        .round_cap
+        .saturating_sub(ctx.snapshot.round())
+        .saturating_add(1)
+}
+
+/// Risk of staying near an island with these cells, from 0 to
+/// `MAX_FACTOR`: `RISK_PER_ENEMY` for each ship seen this round within
+/// bombard range of a cell, ourselves and our ally excluded. Ships out of
+/// sight are unknown, so the risk may be higher than this.
+fn island_risk(ctx: &DecisionContext<'_>, cells: &[Cell]) -> i32 {
+    let my_id = ctx.world.id();
+    let bombard_range = ctx.world.params().bombard_range;
+    let ally = ctx.snapshot.me().ally();
+
+    let enemies_near = ctx
+        .snapshot
+        .visible_ships()
+        .iter()
+        .filter(|ship| ship.id() != my_id && Some(ship.id()) != ally)
+        .filter(|ship| {
+            cells
+                .iter()
+                .any(|&cell| cell.distance(ship.position()) <= bombard_range)
+        })
+        .count();
+
+    let enemies_near = i32::try_from(enemies_near).unwrap_or(i32::MAX);
+
+    enemies_near.saturating_mul(RISK_PER_ENEMY).min(MAX_FACTOR)
 }
 
 /// Reads what we know of an island from its stats, at round `now`.
@@ -261,67 +322,6 @@ fn remaining_wait(stats: Option<&IslandStats>, now: Round) -> u32 {
     stats
         .and_then(|stats| stats.last_waiting())
         .map_or(0, |wait| wait.value().saturating_sub(wait.age(now)))
-}
-
-/// Proposes `GatherClue` for the island we are moored at, if any.
-///
-/// The island is skipped if it has nothing more to offer (see
-/// [`island_status`]) or if the wait it asked for, plus the `AskClue`,
-/// does not fit in the rounds left before the round cap.
-///
-/// The utility has the same form and weights as in [`evaluate_explore`],
-/// so that the two compare: `B` is the same benefit, `C` grows with the
-/// rounds still to wait instead of the steps to sail, `R` is the risk
-/// near the island, where a moored ship cannot dodge.
-#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
-fn evaluate_gather(
-    ctx: &DecisionContext<'_>,
-    islands: &HashMap<IslandId, Vec<Cell>>,
-    candidates: &mut Vec<StateEvaluation>,
-) {
-    let Some(island) = ctx.snapshot.me().moored_at() else {
-        return;
-    };
-
-    let Some(island_cells) = islands.get(&island) else {
-        return;
-    };
-
-    let stats = ctx.memory.island_stats(island);
-
-    let now = ctx.snapshot.round();
-    let Some(benefit) = island_benefit(island_status(stats, now)) else {
-        return;
-    };
-
-    let wait = remaining_wait(stats, now);
-    let rounds_left = rounds_left(ctx);
-
-    if wait.saturating_add(1) > rounds_left {
-        return;
-    }
-
-    let rounds_left = i32::try_from(rounds_left).unwrap_or(i32::MAX);
-    let wait = i32::try_from(wait).unwrap_or(i32::MAX);
-    let cost = wait.saturating_mul(MAX_FACTOR) / rounds_left;
-
-    let risk = island_risk(ctx, island_cells);
-
-    let utility = W_BENEFIT * benefit - W_COST * cost - W_RISK * risk;
-
-    candidates.push(StateEvaluation {
-        state: State::GatherClue { island },
-        utility,
-    });
-}
-
-/// Rounds left before the round cap, the current one included.
-fn rounds_left(ctx: &DecisionContext<'_>) -> u32 {
-    ctx.world
-        .params()
-        .round_cap
-        .saturating_sub(ctx.snapshot.round())
-        .saturating_add(1)
 }
 
 #[cfg(test)]
