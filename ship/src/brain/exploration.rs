@@ -99,7 +99,6 @@ fn evaluate_explore(
     candidates: &mut Vec<StateEvaluation>,
 ) {
     let me = ctx.snapshot.me();
-    let rounds_left = rounds_left(ctx);
     let now = ctx.snapshot.round();
 
     // Sorting by ids to keep a deterministic order, as the HashMap
@@ -122,15 +121,9 @@ fn evaluate_explore(
             continue;
         };
 
-        // One round more for the Moor.
-        if steps + 1 > rounds_left {
+        let Some(utility) = score(ctx, benefit, steps, cells) else {
             continue;
-        }
-
-        let risk = island_risk(ctx, cells);
-        let cost = time_cost(steps, rounds_left);
-
-        let utility = utility(benefit, cost, risk);
+        };
 
         candidates.push(StateEvaluation {
             state: State::Explore { island: Some(id) },
@@ -171,17 +164,10 @@ fn evaluate_gather(
     };
 
     let wait = remaining_wait(stats, now);
-    let rounds_left = rounds_left(ctx);
 
-    if wait.saturating_add(1) > rounds_left {
+    let Some(utility) = score(ctx, benefit, wait, island_cells) else {
         return;
-    }
-
-    let cost = time_cost(wait, rounds_left);
-
-    let risk = island_risk(ctx, island_cells);
-
-    let utility = utility(benefit, cost, risk);
+    };
 
     candidates.push(StateEvaluation {
         state: State::GatherClue { island },
@@ -208,14 +194,13 @@ fn evaluate_treasure(ctx: &DecisionContext<'_>, candidates: &mut Vec<StateEvalua
     let position = ctx.snapshot.me().position();
     let distance = position.distance(treasure);
 
-    if position == treasure || distance >= rounds_left(ctx) {
+    if position == treasure {
         return;
     }
 
-    let cost = time_cost(distance, rounds_left(ctx));
-    let risk = island_risk(ctx, &[treasure]);
-
-    let utility = utility(MAX_FACTOR, cost, risk);
+    let Some(utility) = score(ctx, MAX_FACTOR, distance, &[treasure]) else {
+        return;
+    };
 
     candidates.push(StateEvaluation {
         state: State::ReachTreasure { destination: treasure },
@@ -416,6 +401,22 @@ fn time_cost(rounds: u32, rounds_left: u32) -> u32 {
 fn utility(benefit: u32, cost: u32, risk: u32) -> u32 {
     (W_BENEFIT * benefit + W_COST * (MAX_FACTOR.saturating_sub(cost)) + W_RISK * (MAX_FACTOR.saturating_sub(risk)))
         / (W_BENEFIT + W_COST + W_RISK)
+}
+
+/// Utility of a goal worth `benefit`, near `cells`, that takes `rounds`
+/// rounds to reach plus one to act on (`Moor`, `AskClue` or `Declare`).
+/// `None` if they do not fit in the rounds left before the round cap.
+fn score(ctx: &DecisionContext<'_>, benefit: u32, rounds: u32, cells: &[Cell]) -> Option<u32> {
+    let rounds_left = rounds_left(ctx);
+
+    if rounds.saturating_add(1) > rounds_left {
+        return None;
+    }
+
+    let cost = time_cost(rounds, rounds_left);
+    let risk = island_risk(ctx, cells);
+
+    Some(utility(benefit, cost, risk))
 }
 
 #[cfg(test)]
