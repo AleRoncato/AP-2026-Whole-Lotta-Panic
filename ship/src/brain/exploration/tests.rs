@@ -1,3 +1,4 @@
+use super::scoring::*;
 use super::*;
 use crate::clues::ClueInfos;
 use crate::diplomacy::DiplomaticReport;
