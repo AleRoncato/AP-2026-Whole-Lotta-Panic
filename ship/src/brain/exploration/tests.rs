@@ -4,7 +4,7 @@ use crate::clues::ClueInfos;
 use crate::diplomacy::DiplomaticReport;
 use crate::memory::{Expectation, ExpectationKind, ShipMemory, update_memory};
 use crate::opponents::OpponentMemory;
-use crate::routing::{NavigationPlan, island_footprints};
+use crate::routing::{NavigationPlan, SearchParams, island_footprints, plan_route};
 use crate::world::test_support::SnapshotBuilder;
 use crate::world::{GameSnapshot, IslandEvent, Observation, ObservationEvent, StaticWorld, SystemEvent};
 use clue::Clue;

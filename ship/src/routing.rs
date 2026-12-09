@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use geometry::{Cell, Map, Terrain};
 use shared::{IslandId, Round, Seed};
 
-use crate::world::{GameSnapshot, StaticWorld};
+use crate::world::{GameSnapshot, SeenShip, StaticWorld};
 
 mod search;
 
@@ -316,6 +316,29 @@ pub(crate) fn min_steps_to_island(island_cells: &[Cell], cell: Cell) -> Option<u
         .map(|&island| island.distance(cell))
         .min()
         .map(|min| min.saturating_sub(1))
+}
+
+/// Plans one route from our position towards `goal`, avoiding this
+/// round's visible ships and every rock.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "The coordinator does not call the routing yet")
+)]
+pub(crate) fn plan_from_here(
+    world: &StaticWorld,
+    snapshot: &GameSnapshot,
+    islands: &HashMap<IslandId, Vec<Cell>>,
+    goal: NavGoal,
+) -> NavigationPlan {
+    // Visible ships block their cells only now: the routing lets us
+    // enter them from the next round, when they may have moved.
+    let occupied: Vec<Cell> = snapshot.visible_ships().iter().map(SeenShip::position).collect();
+
+    // No rock hits: one search for now. Weighing a rock needs a
+    // second search with rock hits allowed, to compare the two.
+    let params = SearchParams::from_world(world, snapshot, false);
+
+    plan_route(world.map(), islands, snapshot.me().position(), goal, &occupied, params)
 }
 
 #[cfg(test)]
