@@ -11,23 +11,23 @@ use geometry::Cell;
 use shared::{IslandId, Round};
 use std::collections::HashMap;
 
-// Benefits of exploring an island, on the 0-10 scale, by what we know
+// Benefits of exploring an island, on the 0-1000 scale, by what we know
 // of it (see `IslandStatus`). Placeholders until we agree on them.
 
 /// The island never gave us anything: it may hold a whole new Clue.
-const BENEFIT_UNVISITED: i32 = 8;
+const BENEFIT_UNVISITED: u32 = 800;
 /// The island gave us a Clue: going back may only make it stronger.
-const BENEFIT_CLUE_RECEIVED: i32 = 4;
+const BENEFIT_CLUE_RECEIVED: u32 = 400;
 /// The island refused us a Clue recently: it may refuse again.
-const BENEFIT_REFUSED: i32 = 2;
+const BENEFIT_REFUSED: u32 = 200;
 
 // Weights of benefit, cost and risk. They are placeholders until
 // we agree on them.
-const W_BENEFIT: i32 = 2;
-const W_COST: i32 = 1;
-const W_RISK: i32 = 2;
-const RISK_PER_ENEMY: i32 = 5;
-const MAX_FACTOR: i32 = 10;
+const W_BENEFIT: u32 = 2;
+const W_COST: u32 = 1;
+const W_RISK: u32 = 2;
+const RISK_PER_ENEMY: u32 = 500;
+const MAX_FACTOR: u32 = 1_000;
 
 /// Rounds a refusal counts as recent: the island is skipped after a
 /// refused `Moor`, and worth less after a refused Clue. A placeholder.
@@ -87,11 +87,11 @@ impl DecisionModule for ExplorationModule {
 /// [`island_status`]), if it has no cells, or if reaching it and mooring
 /// do not fit in the rounds left before the round cap.
 ///
-/// The utility is `W_BENEFIT * B − W_COST * C − W_RISK * R`, with factors
-/// from 0 to 10: `B` depends on what we know of the island (see
-/// [`island_benefit`]), `C` grows with the steps to the island compared
-/// with the rounds left, `R` grows with the enemies visible within
-/// bombard range of the island. The utility may be negative.
+/// The utility is computed by [`utility`], with factors from 0 to 1000:
+/// the benefit depends on what we know of the island (see
+/// [`island_benefit`]), the cost grows with the steps to the island
+/// compared with the rounds left, the risk grows with the enemies
+/// visible within bombard range of the island.
 #[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
 fn evaluate_explore(
     ctx: &DecisionContext<'_>,
@@ -128,12 +128,9 @@ fn evaluate_explore(
         }
 
         let risk = island_risk(ctx, cells);
+        let cost = time_cost(steps, rounds_left);
 
-        let steps = i32::try_from(steps).unwrap_or(i32::MAX);
-        let rounds_left = i32::try_from(rounds_left).unwrap_or(i32::MAX);
-        let cost = steps.saturating_mul(MAX_FACTOR) / rounds_left;
-
-        let utility = W_BENEFIT * benefit - W_COST * cost - W_RISK * risk;
+        let utility = utility(benefit, cost, risk);
 
         candidates.push(StateEvaluation {
             state: State::Explore { island: Some(id) },
@@ -180,13 +177,11 @@ fn evaluate_gather(
         return;
     }
 
-    let rounds_left = i32::try_from(rounds_left).unwrap_or(i32::MAX);
-    let wait = i32::try_from(wait).unwrap_or(i32::MAX);
-    let cost = wait.saturating_mul(MAX_FACTOR) / rounds_left;
+    let cost = time_cost(wait, rounds_left);
 
     let risk = island_risk(ctx, island_cells);
 
-    let utility = W_BENEFIT * benefit - W_COST * cost - W_RISK * risk;
+    let utility = utility(benefit, cost, risk);
 
     candidates.push(StateEvaluation {
         state: State::GatherClue { island },
@@ -217,11 +212,10 @@ fn evaluate_treasure(ctx: &DecisionContext<'_>, candidates: &mut Vec<StateEvalua
         return;
     }
 
-    let distance = i32::try_from(distance).unwrap_or(i32::MAX);
-    let cost = distance.saturating_mul(MAX_FACTOR) / i32::try_from(rounds_left(ctx)).unwrap_or(i32::MAX);
+    let cost = time_cost(distance, rounds_left(ctx));
     let risk = island_risk(ctx, &[treasure]);
 
-    let utility = W_BENEFIT * MAX_FACTOR - W_COST * cost - W_RISK * risk;
+    let utility = utility(MAX_FACTOR, cost, risk);
 
     candidates.push(StateEvaluation {
         state: State::ReachTreasure { destination: treasure },
@@ -332,7 +326,7 @@ fn rounds_left(ctx: &DecisionContext<'_>) -> u32 {
 /// `MAX_FACTOR`: `RISK_PER_ENEMY` for each ship seen this round within
 /// bombard range of a cell, ourselves and our ally excluded. Ships out of
 /// sight are unknown, so the risk may be higher than this.
-fn island_risk(ctx: &DecisionContext<'_>, cells: &[Cell]) -> i32 {
+fn island_risk(ctx: &DecisionContext<'_>, cells: &[Cell]) -> u32 {
     let my_id = ctx.world.id();
     let bombard_range = ctx.world.params().bombard_range;
     let ally = ctx.snapshot.me().ally();
@@ -349,7 +343,7 @@ fn island_risk(ctx: &DecisionContext<'_>, cells: &[Cell]) -> i32 {
         })
         .count();
 
-    let enemies_near = i32::try_from(enemies_near).unwrap_or(i32::MAX);
+    let enemies_near = u32::try_from(enemies_near).unwrap_or(u32::MAX);
 
     enemies_near.saturating_mul(RISK_PER_ENEMY).min(MAX_FACTOR)
 }
@@ -391,7 +385,7 @@ fn island_status(stats: Option<&IslandStats>, now: Round) -> IslandStatus {
 
 /// Returns the benefit of exploring an island with this status, or
 /// `None` if the island should not be explored now.
-fn island_benefit(status: IslandStatus) -> Option<i32> {
+fn island_benefit(status: IslandStatus) -> Option<u32> {
     match status {
         IslandStatus::Unvisited => Some(BENEFIT_UNVISITED),
         IslandStatus::ClueReceived => Some(BENEFIT_CLUE_RECEIVED),
@@ -410,6 +404,18 @@ fn remaining_wait(stats: Option<&IslandStats>, now: Round) -> u32 {
     stats
         .and_then(|stats| stats.last_waiting())
         .map_or(0, |wait| wait.value().saturating_sub(wait.age(now)))
+}
+
+/// Cost of spending `rounds` of the `rounds_left`, from 0 to `MAX_FACTOR`.
+fn time_cost(rounds: u32, rounds_left: u32) -> u32 {
+    (rounds.saturating_mul(MAX_FACTOR) / rounds_left).min(MAX_FACTOR)
+}
+
+/// Utility from 0 to `MAX_FACTOR`: the weighted mean of the benefit, how
+/// cheap it is (`MAX_FACTOR − cost`) and how safe (`MAX_FACTOR − risk`).
+fn utility(benefit: u32, cost: u32, risk: u32) -> u32 {
+    (W_BENEFIT * benefit + W_COST * (MAX_FACTOR.saturating_sub(cost)) + W_RISK * (MAX_FACTOR.saturating_sub(risk)))
+        / (W_BENEFIT + W_COST + W_RISK)
 }
 
 #[cfg(test)]
