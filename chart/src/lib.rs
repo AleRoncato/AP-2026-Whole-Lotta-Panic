@@ -1,1 +1,1 @@
-d//! Deterministic game state and rules for the Archipelago
+//! Deterministic game state and rules for the Archipelago
