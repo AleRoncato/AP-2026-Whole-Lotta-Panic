@@ -360,6 +360,13 @@ impl ClueInfos {
     pub(crate) fn sender_reliability(&self, sender: ShipId) -> Option<u32> {
         Some(self.ship_candidates.get(&sender)?.reliability())
     }
+
+    pub(crate) fn unverified_sent_by_ship(&self, ship_id: ShipId) -> usize {
+        if let Some(m) = self.unverified_clues.get(&ship_id) {
+            return m.len();
+        }
+        0
+    }
 }
 
 #[cfg(test)]

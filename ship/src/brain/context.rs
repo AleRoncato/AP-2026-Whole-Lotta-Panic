@@ -1,10 +1,10 @@
 use std::time::Instant;
 
-use geometry::Cell;
-
+use crate::clues::ClueInfos;
 use crate::diplomacy::DiplomaticReport;
 use crate::memory::ShipMemory;
 use crate::world::{GameSnapshot, Observation, StaticWorld};
+use geometry::Cell;
 
 /// Information available during the decision cycle.
 pub(crate) struct DecisionContext<'a> {
@@ -30,6 +30,9 @@ pub(crate) struct DecisionContext<'a> {
 
     /// When the Brain must stop working, to submit in time.
     pub(crate) deadline: Instant,
+
+    /// Ship's clue manager.
+    pub(crate) clues: &'a ClueInfos,
 }
 
 impl DecisionContext<'_> {

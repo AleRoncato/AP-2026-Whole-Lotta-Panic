@@ -80,7 +80,7 @@ pub(crate) struct Expectation {
 pub(crate) enum ExpectationKind {
     Move { starting_point: Cell, destination: Cell },
     Moor { island_id: IslandId },
-    AskClue { island_id: IslandId },1
+    AskClue { island_id: IslandId },
     Bombard { ship_id: ShipId },
     ProposeAlliance { ship_id: ShipId },
     AcceptAlliance { ship_id: ShipId },
