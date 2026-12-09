@@ -64,13 +64,14 @@ impl DecisionModule for ExplorationModule {
 
     /// Returns this round's action for an exploration state.
     ///
-    /// Holds for the states not written yet (`GatherClue`,
-    /// `ReachTreasure`) and for `Explore` without an island.
+    /// Holds for the states not written yet (`ReachTreasure`) and for
+    /// `Explore` without an island.
     fn select_action(ctx: &DecisionContext<'_>, state: State) -> Action {
         match state {
             State::Explore { island: Some(id) } => select_action_explore(ctx, ctx.world.islands(), id),
-            // `GatherClue` and `ReachTreasure` are not written yet, and
-            // `Explore` without an island has no target.
+            State::GatherClue { island } => select_action_gather(ctx, island),
+            // `ReachTreasure` is not written yet, and `Explore` without an
+            // island has no target.
             _ => Action::Hold,
         }
     }
@@ -229,6 +230,22 @@ fn select_action_explore(
         // partial plan that found no closer cell.
         Some(RouteStep::Hold) | None => Action::Hold,
     }
+}
+
+/// Returns this round's action to gather the Clue of `island`.
+///
+/// Asks for the Clue when we are moored there and the island did not
+/// ask us to wait; otherwise holds, which keeps us moored while the
+/// wait goes on.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
+fn select_action_gather(ctx: &DecisionContext<'_>, island: IslandId) -> Action {
+    if ctx.snapshot.me().moored_at() == Some(island)
+        && remaining_wait(ctx.memory.island_stats(island), ctx.snapshot.round()) == 0
+    {
+        return Action::AskClue;
+    }
+
+    Action::Hold
 }
 
 /// Rounds left before the round cap, the current one included.
