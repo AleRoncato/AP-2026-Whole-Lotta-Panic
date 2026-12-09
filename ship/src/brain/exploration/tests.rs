@@ -1,9 +1,10 @@
 use super::*;
 use crate::diplomacy::DiplomaticReport;
-use crate::memory::ShipMemory;
+use crate::memory::{Expectation, ExpectationKind, ShipMemory, update_memory};
 use crate::routing::{NavigationPlan, island_footprints};
 use crate::world::test_support::SnapshotBuilder;
-use crate::world::{GameSnapshot, StaticWorld};
+use crate::world::{GameSnapshot, IslandEvent, Observation, ObservationEvent, StaticWorld, SystemEvent};
+use clue::Clue;
 use geometry::{DefaultMap, Direction, Terrain};
 use shared::{Params, Round, Seed, ShipId};
 use std::time::{Duration, Instant};
@@ -54,20 +55,29 @@ fn islands(list: &[(u8, &[Cell])]) -> HashMap<IslandId, Vec<Cell>> {
     list.iter().map(|&(id, cells)| (IslandId(id), cells.to_vec())).collect()
 }
 
-/// Runs `evaluate_explore` and returns what it proposed.
+/// Runs `evaluate_explore` with an empty memory and returns what it proposed.
 fn evaluate(
     world: &StaticWorld,
     snapshot: &GameSnapshot,
     islands: &HashMap<IslandId, Vec<Cell>>,
 ) -> Vec<StateEvaluation> {
+    evaluate_with_memory(world, snapshot, islands, &ShipMemory::new())
+}
+
+/// Runs `evaluate_explore` with `memory` and returns what it proposed.
+fn evaluate_with_memory(
+    world: &StaticWorld,
+    snapshot: &GameSnapshot,
+    islands: &HashMap<IslandId, Vec<Cell>>,
+    memory: &ShipMemory,
+) -> Vec<StateEvaluation> {
     let report = DiplomaticReport::default();
-    let memory = ShipMemory::new();
     let ctx = DecisionContext {
         world,
         snapshot,
         report: &report,
         observations: &[],
-        memory: &memory,
+        memory,
         trusted_treasure: None,
         deadline: Instant::now() + Duration::from_secs(1),
     };
@@ -473,4 +483,176 @@ fn module_select_action_holds_for_the_states_it_cannot_play_yet() {
 
         assert_eq!(action, Action::Hold, "state {state:?}");
     }
+}
+
+/// The island the memory tests are about.
+const ISLAND: IslandId = IslandId(1);
+
+/// An event of `ISLAND` observed in `round`.
+fn island_event(round: Round, event: IslandEvent) -> Observation {
+    Observation {
+        round,
+        observation_event: ObservationEvent::Island(event),
+    }
+}
+
+/// A Clue `ISLAND` gave us in `round`.
+fn clue_received(round: Round) -> Observation {
+    island_event(
+        round,
+        IslandEvent::ClueReceived {
+            island: ISLAND,
+            clue: Clue::Within {
+                centre: ORIGIN,
+                radius: 3,
+            },
+        },
+    )
+}
+
+/// The memory after `observations`, processed in the round after the last one.
+fn memory_after(observations: &[Observation]) -> ShipMemory {
+    let last = observations
+        .iter()
+        .map(|observation| observation.round)
+        .max()
+        .unwrap_or(0);
+    let snapshot = SnapshotBuilder::new().round(last + 1).build();
+
+    update_memory(&snapshot, observations, ShipMemory::new(), MY_ID)
+}
+
+/// The memory after `observations` and our `Moor` at `ISLAND`, rejected in
+/// round `rejected`.
+fn memory_after_rejected_moor(rejected: Round, observations: &[Observation]) -> ShipMemory {
+    let mut memory = ShipMemory::new();
+    memory.record_expectation(Expectation::new(rejected, ExpectationKind::Moor { island_id: ISLAND }));
+    let mut observations = observations.to_vec();
+    observations.push(Observation {
+        round: rejected,
+        observation_event: ObservationEvent::System(SystemEvent::ActionRejected),
+    });
+    let snapshot = SnapshotBuilder::new().round(rejected + 1).build();
+
+    update_memory(&snapshot, &observations, memory, MY_ID)
+}
+
+/// The status of `ISLAND` in `memory` at round `now`.
+fn status_of(memory: &ShipMemory, now: Round) -> IslandStatus {
+    island_status(memory.island_stats(ISLAND), now)
+}
+
+#[test]
+fn island_without_stats_is_unvisited() {
+    assert_eq!(island_status(None, 20), IslandStatus::Unvisited);
+}
+
+#[test]
+fn island_with_only_an_unfinished_wait_is_unvisited() {
+    let memory = memory_after(&[island_event(
+        5,
+        IslandEvent::WaitingForClue {
+            island: ISLAND,
+            rounds: 3,
+        },
+    )]);
+
+    assert_eq!(status_of(&memory, 20), IslandStatus::Unvisited);
+}
+
+#[test]
+fn a_clue_received_counts_however_old() {
+    let memory = memory_after(&[clue_received(1)]);
+
+    assert_eq!(status_of(&memory, 2), IslandStatus::ClueReceived);
+    assert_eq!(status_of(&memory, 150), IslandStatus::ClueReceived);
+}
+
+#[test]
+fn exhausted_island_stays_exhausted_whatever_else_happened() {
+    let memory = memory_after_rejected_moor(
+        19,
+        &[
+            clue_received(5),
+            island_event(6, IslandEvent::IslandOffersNothingMore { island: ISLAND }),
+            island_event(18, IslandEvent::ClueRefused { island: ISLAND }),
+        ],
+    );
+
+    assert_eq!(status_of(&memory, 20), IslandStatus::Exhausted);
+}
+
+#[test]
+fn moor_rejection_counts_for_the_cooldown_only() {
+    let memory = memory_after_rejected_moor(15, &[]);
+
+    assert_eq!(status_of(&memory, 16), IslandStatus::MoorRejected);
+    assert_eq!(
+        status_of(&memory, 15 + REFUSAL_COOLDOWN - 1),
+        IslandStatus::MoorRejected
+    );
+    assert_eq!(status_of(&memory, 15 + REFUSAL_COOLDOWN), IslandStatus::Unvisited);
+}
+
+#[test]
+fn recent_moor_rejection_hides_a_clue_refusal_and_a_clue() {
+    let memory = memory_after_rejected_moor(
+        15,
+        &[
+            clue_received(5),
+            island_event(14, IslandEvent::ClueRefused { island: ISLAND }),
+        ],
+    );
+
+    assert_eq!(status_of(&memory, 16), IslandStatus::MoorRejected);
+}
+
+#[test]
+fn clue_refusal_counts_for_the_cooldown_only_and_then_the_clue_shows() {
+    let memory = memory_after(&[
+        clue_received(5),
+        island_event(15, IslandEvent::ClueRefused { island: ISLAND }),
+    ]);
+
+    assert_eq!(status_of(&memory, 16), IslandStatus::ClueRefused);
+    assert_eq!(status_of(&memory, 15 + REFUSAL_COOLDOWN - 1), IslandStatus::ClueRefused);
+    assert_eq!(status_of(&memory, 15 + REFUSAL_COOLDOWN), IslandStatus::ClueReceived);
+}
+
+#[test]
+fn exhausted_and_moor_rejected_islands_are_not_worth_exploring() {
+    assert_eq!(island_benefit(IslandStatus::Exhausted), None);
+    assert_eq!(island_benefit(IslandStatus::MoorRejected), None);
+}
+
+#[test]
+fn unvisited_islands_are_worth_more_than_visited_ones() {
+    let unvisited = island_benefit(IslandStatus::Unvisited).expect("worth exploring");
+    let clue_received = island_benefit(IslandStatus::ClueReceived).expect("worth exploring");
+    let clue_refused = island_benefit(IslandStatus::ClueRefused).expect("worth exploring");
+
+    assert!(unvisited > clue_received);
+    assert!(clue_received > clue_refused);
+}
+
+#[test]
+fn explore_skips_exhausted_islands_and_prefers_unvisited_ones() {
+    // Islands 1, 2 and 3 lie at the same distance: 1 has given us a Clue,
+    // 2 has nothing more for us, 3 was never visited.
+    let world = test_world(200);
+    let snapshot = SnapshotBuilder::new().round(20).build();
+    let islands = islands(&[
+        (1, &[Cell { q: 5, r: 0 }]),
+        (2, &[Cell { q: -5, r: 0 }]),
+        (3, &[Cell { q: 0, r: 5 }]),
+    ]);
+    let memory = memory_after(&[
+        clue_received(5),
+        island_event(6, IslandEvent::IslandOffersNothingMore { island: IslandId(2) }),
+    ]);
+
+    let candidates = evaluate_with_memory(&world, &snapshot, &islands, &memory);
+
+    assert_eq!(proposed_islands(&candidates), vec![IslandId(1), IslandId(3)]);
+    assert!(utility_of(&candidates, 3) > utility_of(&candidates, 1));
 }
