@@ -167,7 +167,7 @@ fn select_action_repair(ctx: &DecisionContext<'_>, island: IslandId) -> Action {
         // round and we hold.
         None if plan.steps.is_empty() && plan.status == RouteStatus::ReachedGoal => Action::Moor { island },
         // A planned wait for the wind, no route before the round cap, or a
-        // partial plan taht found no closer cell.
+        // partial plan that found no closer cell.
         None => Action::Hold,
     }
 }
