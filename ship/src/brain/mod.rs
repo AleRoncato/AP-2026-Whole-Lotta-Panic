@@ -17,6 +17,8 @@ use state::State;
 // Keep the temporary Action enum here until
 // the shared protocol provides the official type.
 
+pub(crate) const MAX_UTILITY: u32 = 1000;
+
 #[derive(Debug, Clone, Copy)]
 struct StateEvaluation {
     state: State,

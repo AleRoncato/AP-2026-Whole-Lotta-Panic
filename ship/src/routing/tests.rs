@@ -1617,3 +1617,100 @@ fn route_search_time_on_map_with_radius_400() {
     let states_per_ms = f64::from(budget) / (elapsed.as_secs_f64() * 1000.0);
     println!("{budget} states in {elapsed:?}: {states_per_ms:.0} states/ms");
 }
+
+#[test]
+fn plan_from_here_searches_from_our_position_with_the_world_params() {
+    let map = test_map(&ISLANDS);
+    let world = test_world(map, LAST_ROUND, SEED);
+    let start = Cell { q: 0, r: 0 };
+    let snapshot = SnapshotBuilder::new().round(START_ROUND).my_position(start).build();
+    let goal = NavGoal::ReachIsland(IslandId(3));
+
+    let plan = plan_from_here(&world, &snapshot, world.islands(), goal);
+    let expected = plan_route(
+        world.map(),
+        world.islands(),
+        start,
+        goal,
+        &[],
+        SearchParams::from_world(&world, &snapshot, false),
+    );
+
+    assert_eq!(plan.steps, expected.steps);
+    assert_eq!(plan.status, RouteStatus::ReachedGoal);
+}
+
+#[test]
+fn plan_from_here_does_not_start_into_a_visible_ship() {
+    let world = test_world(test_map(&ISLANDS), LAST_ROUND, SEED);
+    let start = Cell { q: 0, r: 0 };
+    let free = SnapshotBuilder::new().round(START_ROUND).my_position(start).build();
+    // An island whose free route starts with a move, not with a wait for
+    // the wind.
+    let (goal, first) = (1..=3)
+        .map(|id| NavGoal::ReachIsland(IslandId(id)))
+        .find_map(
+            |goal| match plan_from_here(&world, &free, world.islands(), goal).steps.first() {
+                Some(&RouteStep::Move(first)) => Some((goal, first)),
+                _ => None,
+            },
+        )
+        .expect("some island should be reached by starting with a move");
+    let blocked = SnapshotBuilder::new()
+        .round(START_ROUND)
+        .my_position(start)
+        .add_visible_ship(ShipId(2), first)
+        .build();
+
+    let plan = plan_from_here(&world, &blocked, world.islands(), goal);
+
+    assert_ne!(plan.steps.first(), Some(&RouteStep::Move(first)));
+}
+
+#[test]
+fn plan_from_here_never_enters_a_rock() {
+    // Island 3 is ringed by rocks: with a full hull a rock hit is survived,
+    // but `plan_from_here` never allows one.
+    let (map, start, target) = surrounded_island_setup();
+    let world = test_world(map, LAST_ROUND, SEED);
+    let snapshot = SnapshotBuilder::new()
+        .round(START_ROUND)
+        .my_position(start)
+        .hull(world.params().hull_strength)
+        .build();
+
+    let plan = plan_from_here(&world, &snapshot, world.islands(), NavGoal::ReachIsland(target));
+
+    assert!(!plan.hits_rock);
+    assert_ne!(plan.status, RouteStatus::ReachedGoal);
+}
+
+/// A plan that reaches its goal with `steps`.
+fn plan_with(steps: Vec<RouteStep>) -> NavigationPlan {
+    NavigationPlan {
+        eta: u32::try_from(steps.len()).ok(),
+        steps,
+        status: RouteStatus::ReachedGoal,
+        hits_rock: false,
+    }
+}
+
+#[test]
+fn first_move_is_the_cell_of_a_leading_move() {
+    let cell = Cell { q: 1, r: 0 };
+    let plan = plan_with(vec![RouteStep::Move(cell), RouteStep::Hold]);
+
+    assert_eq!(plan.first_move(), Some(cell));
+}
+
+#[test]
+fn first_move_is_none_when_the_plan_starts_with_a_hold() {
+    let plan = plan_with(vec![RouteStep::Hold, RouteStep::Move(Cell { q: 1, r: 0 })]);
+
+    assert_eq!(plan.first_move(), None);
+}
+
+#[test]
+fn first_move_is_none_for_an_empty_plan() {
+    assert_eq!(plan_with(vec![]).first_move(), None);
+}
