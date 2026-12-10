@@ -249,10 +249,6 @@ pub(crate) fn plan_route(
 ///
 /// The cells follow a fixed order of directions, so the result is
 /// deterministic. It is empty when the ship cannot move at all.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "The coordinator does not call the routing yet")
-)]
 pub(crate) fn legal_moves(world: &StaticWorld, snapshot: &GameSnapshot) -> Vec<Cell> {
     let wind = snapshot.wind();
 
