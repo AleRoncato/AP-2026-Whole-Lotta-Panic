@@ -23,7 +23,7 @@
 
 //! Channel-level tests for the temporary ship protocol.
 //!
-//! Include this as a test-only child module of world.rs so fixtures can
+//! Include this as a test-only child module of mod so fixtures can
 //! construct OwnState without exposing its private fields in production.
 
 use super::OwnState;
