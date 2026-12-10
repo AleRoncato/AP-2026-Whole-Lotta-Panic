@@ -14,3 +14,4 @@ clue.workspace = true
 islandtrait.workspace = true
 crossbeam-channel = "0.5.17"
 views.workspace = true
+messages.workspace = true

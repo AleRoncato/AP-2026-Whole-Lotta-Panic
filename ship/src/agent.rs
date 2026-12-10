@@ -2,7 +2,6 @@
 //!
 //! The agent owns its persistent subsystems and processes messages sequentially.
 //! A valid RoundOpen updates the subsystems before a submission is prepared.
-//! RoundResult buffers observations for the next round; Rejected does not
 //! trigger a second submission. Brain activation and official message types
 //! are still pending.
 
@@ -10,32 +9,22 @@ use crate::brain::{Brain, DecisionContext};
 use crate::clues::ClueInfos;
 use crate::clues::DeclareDecision;
 use crate::diplomacy::Diplomacy;
+use crate::diplomacy::{RequestInformation, build_outbox};
 use crate::memory::{Expectation, ExpectationKind, ShipMemory, update_memory};
-use crate::mock_messages_crate::{AdmiraltyToShip, Letter, ShipToAdmiralty};
 use crate::opponents::OpponentMemory;
 use crate::routing::legal_moves;
 use crate::world::{
     CombatEvent, CommunicationEvent, GameSnapshot, IslandEvent, Observation, ObservationEvent, StaticWorld,
-    SystemEvent, TreasureEvent, adapt_round_open, adapt_round_result, adapt_welcome,
+    TreasureEvent, adapt_round_open, adapt_round_result,
 };
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender};
-use geometry::{Cell, Map, Terrain};
+use geometry::{Cell, DefaultMap, Map, Terrain};
+pub use messages::messages::info_types::Action;
+use messages::messages::info_types::Letter;
+use messages::messages::message_types::AdmiraltyToShip;
+use messages::messages::message_types::ShipToAdmiralty;
 use shared::{IslandId, Round, ShipId};
 use std::time::{Duration, Instant};
-
-/// Temporary action type; replace with the official protocol type.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)] // proposed
-pub enum Action {
-    Move { to: Cell },
-    Moor { island: IslandId },
-    AskClue,
-    Bombard { target: ShipId },
-    ProposeAlliance { to: ShipId },
-    AcceptAlliance { proposer: ShipId },
-    BreakAlliance,
-    Declare,
-    Hold,
-}
 
 /// Local lifecycle state, independent of the Admiralty scheduling mode.
 #[derive(Debug, PartialEq, Eq)]
@@ -64,8 +53,7 @@ pub struct ShipAgent {
     known_mooring: Option<IslandId>,
     last_submitted_round: Option<Round>,
     latest_observations: Option<(Round, Vec<Observation>)>,
-    pending_rejection: Option<Observation>,
-    receiver: Receiver<AdmiraltyToShip>,
+    receiver: Receiver<AdmiraltyToShip<DefaultMap>>,
     sender: Sender<ShipToAdmiralty>,
     last_opened_round: Option<Round>,
 }
@@ -78,7 +66,7 @@ impl ShipAgent {
     /// Creates an uninitialized agent owning its channel endpoints.
     /// World-dependent subsystems are initialized only after Welcome.
     #[must_use]
-    pub(crate) fn new(receiver: Receiver<AdmiraltyToShip>, sender: Sender<ShipToAdmiralty>) -> Self {
+    pub(crate) fn new(receiver: Receiver<AdmiraltyToShip<DefaultMap>>, sender: Sender<ShipToAdmiralty>) -> Self {
         Self {
             world: None,
             memory: ShipMemory::new(),
@@ -89,7 +77,6 @@ impl ShipAgent {
             known_mooring: None,
             last_submitted_round: None,
             latest_observations: None,
-            pending_rejection: None,
             sender,
             receiver,
             last_opened_round: None,
@@ -135,6 +122,7 @@ impl ShipAgent {
             Action::BreakAlliance => me.ally().is_some(),
 
             Action::Declare | Action::Hold => true,
+            _ => false,
         }
     }
 
@@ -263,7 +251,7 @@ impl ShipAgent {
         }
 
         // Evaluate diplomacy.
-        let report = Diplomacy::assess();
+        let report = Diplomacy::assess_round(world, snapshot, &self.memory, clues, &self.opponents);
 
         if Instant::now() >= deadline {
             return Some(Self::fallback_plan());
@@ -286,8 +274,11 @@ impl ShipAgent {
 
         let action = Action::Hold;
 
-        // TODO: Obtain outgoing letters from Diplomacy.
-        let outbox = Vec::new();
+        let outbox = build_outbox(world, snapshot, &self.memory, &RequestInformation).into_letters();
+
+        if Instant::now() >= deadline {
+            return Some(Self::fallback_plan());
+        }
 
         Some(RoundPlan {
             action: Self::validate_action(action, world, snapshot),
@@ -334,7 +325,7 @@ impl ShipAgent {
 
     /// Buffers one round result and merges any pending rejection.
     /// Knowledge is updated at the following RoundOpen.
-    fn handle_round_result(&mut self, round: Round, mut observations: Vec<Observation>) -> bool {
+    fn handle_round_result(&mut self, round: Round, observations: Vec<Observation>) -> bool {
         if !self.can_accept_result(round) {
             return false;
         }
@@ -347,12 +338,9 @@ impl ShipAgent {
             }
         }
 
-        if let Some(obs) = self.pending_rejection.take() {
-            observations.push(obs);
-        }
-
         self.latest_observations = Some((round, observations));
         self.state = AgentState::Ready;
+
         true
     }
 
@@ -386,29 +374,10 @@ impl ShipAgent {
             },
 
             Action::Hold => return None,
+            _ => return None,
         };
 
         Some(Expectation::new(snapshot.round(), kind))
-    }
-
-    /// Buffers a rejection for the current submitted round at most once.
-    /// Does not allow resubmission; the agent still awaits RoundResult.
-    fn handle_rejected(&mut self, round: Round, reason: views::Rejection) -> bool {
-        if self.state != AgentState::AwaitingResult
-            || self.last_submitted_round != Some(round)
-            || self.pending_rejection.is_some()
-            || self.last_opened_round != Some(round)
-        {
-            return false;
-        }
-
-        let obs = Observation {
-            round,
-            observation_event: ObservationEvent::System(SystemEvent::ActionRejected { reason }),
-        };
-
-        self.pending_rejection = Some(obs);
-        true
     }
 
     /// Marks the lifecycle as terminated and discards buffered observations.
@@ -416,7 +385,6 @@ impl ShipAgent {
         self.state = AgentState::Terminated;
         self.known_mooring = None;
         self.latest_observations = None;
-        self.pending_rejection = None;
     }
 
     /// Consumes the agent and runs its blocking message loop.
@@ -433,8 +401,15 @@ impl ShipAgent {
             };
 
             match message {
-                AdmiraltyToShip::Welcome(welcome) => {
-                    let world = adapt_welcome(welcome);
+                AdmiraltyToShip::Welcome {
+                    ship,
+                    roster,
+                    params,
+                    map,
+                    weather_seed,
+                } => {
+                    let world = StaticWorld::new(ship, roster, params, map, weather_seed);
+
                     self.initialize_world(world);
                 }
 
@@ -448,7 +423,8 @@ impl ShipAgent {
 
                     let budget = Duration::from_millis(u64::from(deadline_ms));
 
-                    // Provisional 5 ms margin for submission, not a protocol guarantee.
+                    // Provisional 5 ms margin for submission,
+                    // not a protocol guarantee.
                     let deadline = started_at + budget.saturating_sub(Duration::from_millis(5));
 
                     if !self.can_submit_round(round) {
@@ -504,21 +480,21 @@ impl ShipAgent {
 
                 AdmiraltyToShip::RoundResult {
                     round,
-                    view: _,
                     events,
                     inbox,
+                    rejected,
                 } => {
+                    if !self.can_accept_result(round) {
+                        continue;
+                    }
+
                     let Some(world) = self.world.as_ref() else {
                         continue;
                     };
 
-                    let observations = adapt_round_result(round, events, inbox, world.id());
+                    let observations = adapt_round_result(round, events, inbox, rejected, world.id());
 
                     self.handle_round_result(round, observations);
-                }
-
-                AdmiraltyToShip::Rejected { round, reason } => {
-                    self.handle_rejected(round, reason);
                 }
 
                 AdmiraltyToShip::GameOver { .. } => {
@@ -528,5 +504,6 @@ impl ShipAgent {
         }
     }
 }
+
 #[cfg(test)]
 mod tests;

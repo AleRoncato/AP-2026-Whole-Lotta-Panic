@@ -6,13 +6,12 @@
 // with memory, brain and protocol adapters.
 #![expect(dead_code)]
 
-use crate::{
-    mock_messages_crate::{Delivered, Welcome},
-    routing::island_footprints,
-};
+use crate::memory::Observed;
+use crate::routing::island_footprints;
 use clue::Clue;
 use geometry::{Cell, DefaultMap, Direction, Map, Terrain, visible};
 use islandtrait::island::{HistoryResponse, IslandResponse, RepairHullResponse};
+use messages::messages::info_types::Delivered;
 use shared::{IslandId, Params, Round, Seed, ShipId};
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,22 +92,6 @@ impl StaticWorld {
     pub(crate) fn contains_ship(&self, id: ShipId) -> bool {
         self.roster.contains(&id)
     }
-
-    // TODO: Add from_welcome(Welcome) when the official message is available.
-}
-
-/// Builds the [`StaticWorld`] from a `Welcome` message.
-///
-/// Temporary: `Welcome` is the mock type of `mock_messages_crate`, to
-/// be replaced by the official message.
-pub(crate) fn adapt_welcome(welcome: Welcome) -> StaticWorld {
-    StaticWorld::new(
-        welcome.ship,
-        welcome.roster,
-        welcome.params,
-        welcome.map,
-        welcome.weather_seed,
-    )
 }
 
 /// Converts official round events and delivered messages into
@@ -120,6 +103,7 @@ pub(crate) fn adapt_round_result(
     round: Round,
     events: Vec<Event>,
     inbox: Vec<Delivered>,
+    rejected: Option<views::Rejection>,
     my_id: ShipId,
 ) -> Vec<Observation> {
     let mut observations: Vec<Observation> = events
@@ -137,6 +121,13 @@ pub(crate) fn adapt_round_result(
             round: message.round,
         }),
     }));
+
+    if let Some(rejection) = rejected {
+        observations.push(Observation {
+            observation_event: ObservationEvent::System(SystemEvent::ActionRejected { reason: rejection }),
+            round,
+        });
+    }
 
     observations
 }

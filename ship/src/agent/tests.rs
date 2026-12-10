@@ -1,6 +1,6 @@
 use super::*;
-use crate::world::DiplomacyEvent;
 use crate::world::test_support::SnapshotBuilder;
+use crate::world::{DiplomacyEvent, SystemEvent};
 use clue::Clue;
 use crossbeam_channel::bounded;
 use geometry::{DefaultMap, Map, Terrain};
@@ -20,8 +20,9 @@ fn test_world() -> StaticWorld {
 
 fn new_agent() -> ShipAgent {
     // These tests call the FSM directly; no channel I/O is required.
-    let (_, receiver) = bounded::<AdmiraltyToShip>(4);
+    let (_, receiver) = bounded::<AdmiraltyToShip<DefaultMap>>(4);
     let (sender, _) = bounded::<ShipToAdmiralty>(4);
+
     ShipAgent::new(receiver, sender)
 }
 
@@ -55,7 +56,9 @@ fn new_agent_waits_for_welcome() {
             .is_none()
     );
     assert!(!agent.handle_round_result(1, Vec::new()));
-    assert!(!agent.handle_rejected(1, Rejection::NotANeighbour));
+    let observations = adapt_round_result(1, Vec::new(), Vec::new(), Some(Rejection::NotANeighbour), ME);
+
+    assert!(!agent.handle_round_result(1, observations));
 }
 
 #[test]
@@ -139,39 +142,63 @@ fn next_round_consumes_previous_observations() {
 fn rejection_is_buffered_once_and_reconciled_next_round() {
     let mut agent = ready_agent();
     let first = SnapshotBuilder::new().build();
-    assert!(agent.record_submission(Action::Move { to: NEXT }, &first));
+
+    assert!(agent.record_submission(Action::Move { to: NEXT }, &first,));
+
     assert_eq!(
         agent.memory.pending_expectation().map(Expectation::kind),
         Some(ExpectationKind::Move {
             starting_point: ORIGIN,
-            destination: NEXT
+            destination: NEXT,
         })
     );
-    assert!(!agent.handle_rejected(2, Rejection::RoundError));
-    assert!(agent.handle_rejected(1, Rejection::NotANeighbour));
-    assert!(!agent.handle_rejected(1, Rejection::AgainstTheWind));
+
+    // A result belonging to another round must be ignored.
+    let invalid = adapt_round_result(2, Vec::new(), Vec::new(), Some(Rejection::RoundError), ME);
+
+    assert!(!agent.handle_round_result(2, invalid));
     assert_eq!(agent.state, AgentState::AwaitingResult);
-    assert!(agent.handle_round_result(1, Vec::new()));
-    assert!(agent.pending_rejection.is_none());
+    assert!(agent.latest_observations.is_none());
+
+    // Accept the legitimate result containing the rejection.
+    let observations = adapt_round_result(1, Vec::new(), Vec::new(), Some(Rejection::NotANeighbour), ME);
+
+    assert!(agent.handle_round_result(1, observations));
+    assert_eq!(agent.state, AgentState::Ready);
+
+    // A duplicate result must not overwrite the buffered result.
+    let duplicate = adapt_round_result(1, Vec::new(), Vec::new(), Some(Rejection::AgainstTheWind), ME);
+
+    assert!(!agent.handle_round_result(1, duplicate));
+
     let (_, observations) = agent.latest_observations.as_ref().expect("buffered result");
+
     assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].round, 1);
+
     assert_eq!(
         observations[0].observation_event,
         ObservationEvent::System(SystemEvent::ActionRejected {
             reason: Rejection::NotANeighbour,
         })
     );
+
+    // Memory is updated only when planning the following round.
+    assert!(agent.memory.rejection_history().is_empty());
+
     let second = SnapshotBuilder::new().round(2).build();
+
     assert_hold_plan(agent.plan_round(&second, decision_deadline()));
+
     assert!(agent.memory.pending_expectation().is_none());
+    assert!(agent.latest_observations.is_none());
     assert_eq!(agent.memory.action_history().len(), 1);
 
     let history = agent.memory.rejection_history();
 
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].round(), 1);
-
-    assert_eq!(*history[0].value(), views::Rejection::NotANeighbour);
+    assert_eq!(*history[0].value(), Rejection::NotANeighbour);
 }
 
 #[test]
@@ -183,7 +210,7 @@ fn missed_submission_does_not_record_an_action() {
     assert!(agent.last_submitted_round.is_none());
     assert!(agent.memory.action_history().is_empty());
     assert!(agent.memory.pending_expectation().is_none());
-    assert!(!agent.handle_rejected(1, Rejection::RoundError));
+
     assert!(agent.handle_round_result(1, Vec::new()));
     assert!(agent.can_submit_round(2));
 }
@@ -326,14 +353,23 @@ fn unsuccessful_declaration_excludes_only_declared_cell() {
 #[test]
 fn terminate_clears_buffers_and_prevents_further_rounds() {
     let mut agent = ready_agent();
-    assert!(agent.record_submission(Action::Hold, &SnapshotBuilder::new().build()));
-    assert!(agent.handle_rejected(1, Rejection::RoundError));
+
+    assert!(agent.record_submission(Action::Hold, &SnapshotBuilder::new().build(),));
+
+    let observations = adapt_round_result(1, Vec::new(), Vec::new(), Some(Rejection::RoundError), ME);
+
+    assert!(agent.handle_round_result(1, observations));
+    assert!(agent.latest_observations.is_some());
+
     agent.terminate();
+
     assert_eq!(agent.state, AgentState::Terminated);
-    assert!(agent.pending_rejection.is_none());
     assert!(agent.latest_observations.is_none());
+    assert!(agent.known_mooring.is_none());
+
     assert!(!agent.can_submit_round(2));
     assert!(!agent.initialize_world(test_world()));
+    assert!(!agent.handle_round_result(2, Vec::new()));
 }
 
 #[test]
@@ -625,4 +661,144 @@ fn deadline_expired_does_not_override_invalid_round() {
     assert!(agent.record_submission(Action::Hold, &snapshot));
 
     assert!(agent.plan_round(&snapshot, Instant::now()).is_none());
+}
+
+#[test]
+fn planning_without_ally_produces_empty_outbox() {
+    let mut agent = ready_agent();
+
+    let snapshot = SnapshotBuilder::new().round(1).add_visible_ship(OTHER, NEXT).build();
+
+    assert_hold_plan(agent.plan_round(&snapshot, decision_deadline()));
+
+    assert!(!agent.memory.alliance_state().has_ally());
+}
+
+#[test]
+fn planning_with_ally_requests_information() {
+    let mut agent = ready_agent();
+
+    let snapshot = SnapshotBuilder::new()
+        .round(1)
+        .ally(Some(OTHER))
+        .add_visible_ship(OTHER, NEXT)
+        .build();
+
+    let plan = agent
+        .plan_round(&snapshot, decision_deadline())
+        .expect("Expected valid plan");
+
+    assert_eq!(agent.memory.alliance_state().get_ally(), Some(OTHER));
+
+    assert_eq!(plan.action, Action::Hold);
+    assert_eq!(plan.outbox.len(), 1);
+
+    let letter = &plan.outbox[0];
+
+    assert_eq!(letter.to, OTHER);
+    assert!(letter.clues.is_empty());
+    assert!(!letter.text.is_empty());
+
+    assert!(plan.outbox.len() <= MAX_LETTERS);
+    assert!(letter.clues.len() <= MAX_CLUES_PER_LETTER);
+    assert!(letter.text.chars().count() <= MAX_LETTER_CHARS);
+}
+
+#[test]
+fn planning_stops_messaging_after_alliance_break() {
+    let mut agent = ready_agent();
+
+    // Round 1: active alliance.
+    let first = SnapshotBuilder::new().round(1).ally(Some(OTHER)).build();
+
+    let plan = agent
+        .plan_round(&first, decision_deadline())
+        .expect("Expected first round plan");
+
+    assert_eq!(plan.outbox.len(), 1);
+    assert_eq!(plan.outbox[0].to, OTHER);
+
+    assert!(agent.record_submission(plan.action, &first));
+
+    // The alliance is broken during round 1.
+    let observation = Observation {
+        round: 1,
+        observation_event: ObservationEvent::Diplomacy(DiplomacyEvent::AllianceBroken {
+            first: ME,
+            second: OTHER,
+        }),
+    };
+
+    assert!(agent.handle_round_result(1, vec![observation]));
+
+    // Round 2: no active alliance.
+    let second = SnapshotBuilder::new().round(2).ally(None).build();
+
+    let plan = agent
+        .plan_round(&second, decision_deadline())
+        .expect("Expected second round plan");
+
+    assert!(plan.outbox.is_empty());
+    assert!(!agent.memory.alliance_state().has_ally());
+
+    let opponent = agent
+        .opponents
+        .get_opponent(OTHER)
+        .expect("Expected registered opponent");
+
+    assert_eq!(opponent.allied_with(), None);
+}
+
+#[test]
+fn expired_deadline_prevents_diplomatic_messages() {
+    let mut agent = ready_agent();
+
+    let snapshot = SnapshotBuilder::new().round(1).ally(Some(OTHER)).build();
+
+    let plan = agent
+        .plan_round(&snapshot, Instant::now())
+        .expect("Expected fallback plan");
+
+    assert_eq!(plan.action, Action::Hold);
+    assert!(plan.outbox.is_empty());
+
+    // Persistent knowledge must still be updated.
+    assert_eq!(agent.memory.alliance_state().get_ally(), Some(OTHER));
+
+    assert!(agent.memory.action_history().is_empty());
+}
+#[test]
+fn planning_updates_opponents_from_previous_round() {
+    let mut agent = ready_agent();
+
+    let first = SnapshotBuilder::new().round(1).build();
+
+    assert_hold_plan(agent.plan_round(&first, decision_deadline()));
+
+    assert!(agent.record_submission(Action::Hold, &first));
+
+    assert_eq!(
+        agent
+            .opponents
+            .get_opponent(OTHER)
+            .expect("Registered opponent")
+            .last_attack(),
+        None
+    );
+
+    let observation = Observation {
+        round: 1,
+        observation_event: ObservationEvent::Combat(CombatEvent::ShotAtUs { attacker: OTHER }),
+    };
+
+    assert!(agent.handle_round_result(1, vec![observation]));
+
+    let second = SnapshotBuilder::new().round(2).add_visible_ship(OTHER, NEXT).build();
+
+    assert_hold_plan(agent.plan_round(&second, decision_deadline()));
+
+    let opponent = agent.opponents.get_opponent(OTHER).expect("Registered opponent");
+
+    assert_eq!(opponent.last_attack(), Some(1));
+    assert!(agent.latest_observations.is_none());
 }
