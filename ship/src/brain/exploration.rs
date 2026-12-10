@@ -4,7 +4,7 @@
 use crate::agent::Action;
 use crate::brain::state::State;
 use crate::brain::{DecisionContext, DecisionModule, StateEvaluation};
-use crate::routing::{NavGoal, RouteStatus, RouteStep, min_steps_to_island, plan_from_here};
+use crate::routing::{NavGoal, RouteStatus, min_steps_to_island, plan_from_here};
 use geometry::Cell;
 use scoring::{MAX_FACTOR, island_benefit, island_status, remaining_wait, score};
 use shared::IslandId;
@@ -185,13 +185,13 @@ fn select_action_explore(
 ) -> Action {
     let plan = plan_from_here(ctx.world, ctx.snapshot, islands, NavGoal::ReachIsland(island));
 
-    match plan.steps.first() {
-        Some(RouteStep::Move(cell)) => Action::Move { to: *cell },
+    match plan.first_move() {
+        Some(to) => Action::Move { to },
         // Next to the island: moor. Once moored, `GatherClue` takes over.
-        None if plan.status == RouteStatus::ReachedGoal => Action::Moor { island },
+        None if plan.steps.is_empty() && plan.status == RouteStatus::ReachedGoal => Action::Moor { island },
         // A planned wait for the wind, no route before the round cap, or a
         // partial plan that found no closer cell.
-        Some(RouteStep::Hold) | None => Action::Hold,
+        None => Action::Hold,
     }
 }
 
@@ -224,15 +224,10 @@ fn select_action_treasure(ctx: &DecisionContext<'_>, destination: Cell) -> Actio
         NavGoal::ReachCell(destination),
     );
 
-    match plan.steps.first() {
-        Some(RouteStep::Move(cell)) => Action::Move { to: *cell },
-        // On the treasure: the Brain declares it before asking us (P0), so
-        // this should not happen.
-        None if plan.status == RouteStatus::ReachedGoal => Action::Hold,
-        // A planned wait for the wind, no route before the round cap, or a
-        // partial plan that found no closer cell.
-        Some(RouteStep::Hold) | None => Action::Hold,
-    }
+    // A planned wait for the wind, no route before the round cap, or a
+    // partial plan that found no closer cell. On the treasure the Brain
+    // declares it before asking us (P0), so the plan is never empty there.
+    plan.first_move().map_or(Action::Hold, |to| Action::Move { to })
 }
 
 #[cfg(test)]
