@@ -144,6 +144,15 @@ impl OpponentInfo {
     fn clear_mooring(&mut self) {
         self.moored_at = None;
     }
+    /// Returns the last observed round in which this ship fired at us.
+    pub(crate) fn last_attack(&self) -> Option<Round> {
+        self.shot_us
+    }
+
+    /// Returns the known ally of this ship, if any.
+    pub(crate) fn allied_with(&self) -> Option<ShipId> {
+        self.allied_with
+    }
 }
 
 /// Persistent opponent records indexed by ship ID in deterministic order.
