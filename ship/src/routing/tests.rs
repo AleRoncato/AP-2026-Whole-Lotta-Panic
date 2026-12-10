@@ -1684,3 +1684,33 @@ fn plan_from_here_never_enters_a_rock() {
     assert!(!plan.hits_rock);
     assert_ne!(plan.status, RouteStatus::ReachedGoal);
 }
+
+/// A plan that reaches its goal with `steps`.
+fn plan_with(steps: Vec<RouteStep>) -> NavigationPlan {
+    NavigationPlan {
+        eta: u32::try_from(steps.len()).ok(),
+        steps,
+        status: RouteStatus::ReachedGoal,
+        hits_rock: false,
+    }
+}
+
+#[test]
+fn first_move_is_the_cell_of_a_leading_move() {
+    let cell = Cell { q: 1, r: 0 };
+    let plan = plan_with(vec![RouteStep::Move(cell), RouteStep::Hold]);
+
+    assert_eq!(plan.first_move(), Some(cell));
+}
+
+#[test]
+fn first_move_is_none_when_the_plan_starts_with_a_hold() {
+    let plan = plan_with(vec![RouteStep::Hold, RouteStep::Move(Cell { q: 1, r: 0 })]);
+
+    assert_eq!(plan.first_move(), None);
+}
+
+#[test]
+fn first_move_is_none_for_an_empty_plan() {
+    assert_eq!(plan_with(vec![]).first_move(), None);
+}

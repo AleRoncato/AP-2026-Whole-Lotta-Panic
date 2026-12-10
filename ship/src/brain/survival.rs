@@ -1,7 +1,7 @@
 use crate::agent::Action;
 use crate::brain::state::State;
 use crate::brain::{DecisionContext, DecisionModule, StateEvaluation};
-use crate::routing::{NavGoal, RouteStatus, RouteStep, min_steps_to_island, plan_from_here};
+use crate::routing::{NavGoal, RouteStatus, min_steps_to_island, plan_from_here};
 use crate::world::SeenShip;
 
 use shared::IslandId;
@@ -139,11 +139,8 @@ fn select_action_flee(ctx: &DecisionContext<'_>) -> Action {
         },
     );
 
-    match plan.steps.first() {
-        Some(RouteStep::Move(cell)) => Action::Move { to: *cell },
-        // A wait for the wind, or no way to get far enough.
-        _ => Action::Hold,
-    }
+    // A wait for the wind, or no way to get far enough.
+    plan.first_move().map_or(Action::Hold, |to| Action::Move { to })
 }
 
 /// Returns this round's action to get repaired at `island`.
@@ -164,14 +161,14 @@ fn select_action_repair(ctx: &DecisionContext<'_>, island: IslandId) -> Action {
         NavGoal::ReachIsland(island),
     );
 
-    match plan.steps.first() {
-        Some(RouteStep::Move(cell)) => Action::Move { to: *cell },
+    match plan.first_move() {
+        Some(to) => Action::Move { to },
         // Next to the island: moor. Once moored, the island repairs us every
         // round and we hold.
-        None if plan.status == RouteStatus::ReachedGoal => Action::Moor { island },
+        None if plan.steps.is_empty() && plan.status == RouteStatus::ReachedGoal => Action::Moor { island },
         // A planned wait for the wind, no route before the round cap, or a
-        // partial plan that found no closer cell.
-        Some(RouteStep::Hold) | None => Action::Hold,
+        // partial plan taht found no closer cell.
+        None => Action::Hold,
     }
 }
 

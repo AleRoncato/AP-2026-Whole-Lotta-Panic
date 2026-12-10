@@ -124,6 +124,17 @@ pub(crate) struct NavigationPlan {
     pub(crate) hits_rock: bool,
 }
 
+impl NavigationPlan {
+    /// The cell of the first step, if the route starts with a move.
+    pub(crate) fn first_move(&self) -> Option<Cell> {
+        if let Some(RouteStep::Move(cell)) = self.steps.first() {
+            Some(*cell)
+        } else {
+            None
+        }
+    }
+}
+
 /// How a route search is run: when it starts and ends, under which wind,
 /// whether it may enter a rock, and how much work it may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

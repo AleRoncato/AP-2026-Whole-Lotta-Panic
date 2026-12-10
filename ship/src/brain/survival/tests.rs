@@ -3,7 +3,7 @@ use crate::clues::ClueInfos;
 use crate::diplomacy::DiplomaticReport;
 use crate::memory::{ShipMemory, update_memory};
 use crate::opponents::OpponentMemory;
-use crate::routing::NavigationPlan;
+use crate::routing::{NavigationPlan, RouteStep};
 use crate::world::test_support::SnapshotBuilder;
 use crate::world::{GameSnapshot, IslandEvent, Observation, ObservationEvent, StaticWorld};
 use geometry::{Cell, DefaultMap, Terrain};
