@@ -1,343 +1,322 @@
 #![expect(dead_code)]
 
+use crate::clues::ClueInfos;
 use crate::memory::AllianceState;
-use shared::ShipId;
-use std::collections::{BTreeMap, BTreeSet};
-
+use crate::memory::ShipMemory;
+use crate::opponents::OpponentMemory;
+use crate::world::GameSnapshot;
+use crate::world::StaticWorld;
+use clue::Clue;
+use geometry::visible;
+use messages::messages::info_types::Letter;
+use shared::{Round, ShipId};
+/// Contains the diplomatic assessment for the current round.
 #[derive(Debug, Default)]
 pub(crate) struct DiplomaticReport {
+    /// Whether our current ally has previously fired at us.
     pub(crate) danger: bool,
-    // TODO: opponent_assessments
-    // TODO: suggested_alliance// fatto
-    // TODO: suggested_messages
-    // TODO: policy_constraints
-}
 
+    /// Recommended alliance action for this round.
+    pub(crate) alliance_advice: AllianceAdvice,
+
+    /// Assessment of the current ally, if any.
+    pub(crate) ally_risk: Option<AllyRisk>,
+}
+/// Coordinates diplomatic assessments for the current round.
 #[derive(Debug, Default)]
 pub(crate) struct Diplomacy;
 
 impl Diplomacy {
+    /// Returns an empty diplomatic report for the temporary Agent integration.
     pub(crate) fn assess() -> DiplomaticReport {
         DiplomaticReport::default()
     }
+    /// Evaluates alliance opportunities and potential risks
+    /// using the current snapshot and persistent knowledge.
+    pub(crate) fn assess_round(
+        world: &StaticWorld,
+        snapshot: &GameSnapshot,
+        memory: &ShipMemory,
+        clues: &ClueInfos,
+        opponents: &OpponentMemory,
+    ) -> DiplomaticReport {
+        let alliance_advice = evaluate_alliance(memory.alliance_state(), snapshot, clues, opponents);
+        let ally_risk = assess_ally_risk(world, snapshot, opponents);
+        let danger = if let Some(risk) = &ally_risk {
+            risk.last_attack.is_some()
+        } else {
+            false
+        };
+        DiplomaticReport {
+            danger,
+            alliance_advice,
+            ally_risk,
+        }
+    }
 }
-
-#[derive(Debug, PartialEq, Eq)]
+/// Represents a recommended diplomatic action without executing it.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) enum AllianceAdvice {
+    #[default]
     None,
     Propose(ShipId),
     Accept(ShipId),
     Break,
 }
-impl Default for AllianceAdvice {
-    fn default() -> Self {
-        AllianceAdvice::None
-    }
-}
 
-struct SenderReputation {
-    sender: ShipId,
-    claims: u32,
-    contradicted: u32,
-}
-impl SenderReputation {
-    fn new(id_barca: ShipId) -> Self {
-        Self {
-            sender: id_barca,
-            claims: 0,
-            contradicted: 0,
-        }
-    }
-    fn register_claim(&mut self) {
-        self.claims = self.claims + 1;
-    }
-
-    fn register_contradiction(&mut self) {
-        if self.contradicted < self.claims {
-            self.contradicted = self.contradicted + 1;
-        }
-    }
-
-    fn contradiction_rate(&self) -> Option<f64> {
-        if self.claims != 0 {
-            let numerator = f64::from(self.contradicted);
-            let denominator = f64::from(self.claims);
-            Some(numerator / denominator)
-        } else {
-            None
-        }
-    }
-}
-
-// second part
-struct Reputation {
-    reputation: BTreeMap<ShipId, SenderReputation>,
-}
-
-impl Reputation {
-    fn new() -> Self {
-        Self {
-            reputation: BTreeMap::new(),
-        }
-    }
-    fn register_claim(&mut self, sender: ShipId) {
-        if let Some(result) = self.reputation.get_mut(&sender) {
-            result.register_claim();
-        } else {
-            let mut struttura = SenderReputation::new(sender);
-            struttura.register_claim();
-            self.reputation.insert(sender, struttura);
-        }
-    }
-    fn register_contradiction(&mut self, sender: ShipId) {
-        if let Some(result) = self.reputation.get_mut(&sender) {
-            result.register_contradiction();
-        }
-    }
-    fn get_reputation(&self, sender: ShipId) -> Option<&SenderReputation> {
-        // option sender reputation
-        self.reputation.get(&sender)
-    }
-}
-
-// da modificare in futuro con  la distanza della barca piu vicina appena abbiamo common traits
-fn evaluate_alliance(state: &AllianceState, _reputation: &Reputation) -> AllianceAdvice {
+fn evaluate_alliance(
+    state: &AllianceState,
+    snapshot: &GameSnapshot,
+    clues: &ClueInfos,
+    opponents: &OpponentMemory,
+) -> AllianceAdvice {
     if state.has_ally() {
         return AllianceAdvice::None;
     }
-
-    if let Some(ship) = state.incoming_proposals().first() {
-        return AllianceAdvice::Accept(*ship);
+    if let Some(proposta) = best_incoming_proposal(state, snapshot, clues, opponents) {
+        return AllianceAdvice::Accept(proposta);
+    } else if let Some(proposta) = best_outgoing_proposal(state, snapshot, clues, opponents) {
+        return AllianceAdvice::Propose(proposta);
     }
 
     AllianceAdvice::None
 }
-// testing
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::spin_loop_hint;
+fn ship_distance(snapshot: &GameSnapshot, ship: ShipId) -> Option<u32> {
+    let posizione = snapshot.me().position();
+    if let Some(posizione_nemica) = snapshot.visible_ship(ship) {
+        return Some(posizione.distance(posizione_nemica.position()));
+    }
+    None
+}
 
-    #[test]
-    fn test_new_reputation() {
-        let sr = SenderReputation::new(ShipId(1));
+fn best_incoming_proposal(
+    state: &AllianceState,
+    snapshot: &GameSnapshot,
+    clues: &ClueInfos,
+    opponents: &OpponentMemory,
+) -> Option<ShipId> {
+    let mut best_ship = None;
+    let mut best_distance = u32::MAX;
+    let mut best_reliability = 0;
 
-        assert_eq!(sr.sender, ShipId(1));
-        assert_eq!(sr.claims, 0);
-        assert_eq!(sr.contradicted, 0);
+    for ship in state.incoming_proposals() {
+        if !is_suitable_ally(opponents, *ship) {
+            continue;
+        }
+        let reliability = clues.sender_reliability(*ship).unwrap_or(50);
+
+        if let Some(risultato) = ship_distance(snapshot, *ship)
+            && (best_ship.is_none()
+                || reliability > best_reliability
+                || (reliability == best_reliability && risultato < best_distance))
+        {
+            best_reliability = reliability;
+            best_distance = risultato;
+            best_ship = Some(*ship);
+        }
     }
 
-    #[test]
-    fn test_register_claim() {
-        let mut sr = SenderReputation::new(ShipId(1));
+    best_ship
+}
+fn best_outgoing_proposal(
+    state: &AllianceState,
+    snapshot: &GameSnapshot,
+    clues: &ClueInfos,
+    opponents: &OpponentMemory,
+) -> Option<ShipId> {
+    let mut best_ship = None;
+    let mut best_distance = u32::MAX;
+    let mut best_reliability = 0;
 
-        sr.register_claim();
-        sr.register_claim();
-        sr.register_claim();
-
-        assert_eq!(sr.claims, 3);
-        assert_eq!(sr.contradicted, 0);
+    if state.has_ally() {
+        return None;
     }
-    #[test]
-    fn test_register_contradiction() {
-        let mut sr = SenderReputation::new(ShipId(1));
-        // save the claim
-        sr.register_claim();
-        sr.register_claim();
-        sr.register_claim();
-
-        // save contraddiction
-        sr.register_contradiction();
-        sr.register_contradiction();
-        sr.register_contradiction();
-
-        assert_eq!(sr.claims, 3);
-        assert_eq!(sr.contradicted, 3);
+    if state.outgoing_proposal().is_some() {
+        return None;
     }
-
-    #[test]
-    fn test_contradiction_limit() {
-        let mut sr = SenderReputation::new(ShipId(1));
-        // save the claim
-        sr.register_claim();
-        sr.register_claim();
-
-        // save contraddiction
-        sr.register_contradiction();
-        sr.register_contradiction();
-        sr.register_contradiction();
-
-        assert_eq!(sr.claims, 2);
-        assert_eq!(sr.contradicted, 2);
+    for i in snapshot.visible_ships() {
+        if !is_suitable_ally(opponents, i.id()) {
+            continue;
+        }
+        let reliability = clues.sender_reliability(i.id()).unwrap_or(50);
+        if let Some(risultato) = ship_distance(snapshot, i.id())
+            && (best_ship.is_none()
+                || reliability > best_reliability
+                || (reliability == best_reliability && risultato < best_distance))
+        {
+            best_reliability = reliability;
+            best_distance = risultato;
+            best_ship = Some(i.id());
+        }
     }
-    #[test]
-    fn test_contradiction_rate() {
-        let mut sr = SenderReputation::new(ShipId(1));
-
-        assert_eq!(sr.contradiction_rate(), None);
-
-        sr.register_claim();
-        sr.register_claim();
-        sr.register_claim();
-        sr.register_claim();
-
-        assert_eq!(sr.contradiction_rate(), Some(0.0));
-
-        sr.register_contradiction();
-        sr.register_contradiction();
-
-        assert_eq!(sr.contradiction_rate(), Some(0.5));
-
-        sr.register_contradiction();
-        sr.register_contradiction();
-
-        assert_eq!(sr.contradiction_rate(), Some(1.0));
+    best_ship
+}
+fn is_suitable_ally(opponents: &OpponentMemory, ship: ShipId) -> bool {
+    if let Some(opponent) = opponents.get_opponent(ship)
+        && (opponent.is_sunk() || opponent.last_attack().is_some() || opponent.allied_with().is_some())
+    {
+        return false;
     }
 
-    #[test]
-    fn test_empty_reputation() {
-        let repudation_nuova = Reputation::new();
-        assert!(repudation_nuova.reputation.is_empty());
+    true
+}
+const MAX_LETTERS: usize = 3;
+const MAX_CLUES: usize = 4;
+const MAX_TEXT_LENGTH: usize = 256;
+
+/// Stores validated outgoing letters for a submission.
+#[derive(Debug, Default)]
+pub(crate) struct Outbox {
+    letters: Vec<Letter>,
+}
+
+impl Outbox {
+    fn new() -> Self {
+        Self { letters: Vec::new() }
     }
 
-    #[test]
-    fn test_register_new_sender() {
-        let mut rep = Reputation::new();
+    fn add_letter(&mut self, lettera: Letter, world: &StaticWorld) -> bool {
+        if self.letters.len() < MAX_LETTERS
+            && lettera.clues.len() <= MAX_CLUES
+            && lettera.text.chars().count() <= MAX_TEXT_LENGTH
+            && lettera.to != world.id()
+            && world.roster().contains(&lettera.to)
+        {
+            self.letters.push(lettera);
+            return true;
+        }
 
-        rep.register_claim(ShipId(1));
-
-        assert_eq!(rep.reputation.len(), 1);
-
-        let sr = rep.get_reputation(ShipId(1)).expect("Sender should exist");
-
-        assert_eq!(sr.claims, 1);
-        assert_eq!(sr.contradicted, 0);
-    }
-    #[test]
-    fn test_register_existing_sender() {
-        let mut rep = Reputation::new();
-
-        rep.register_claim(ShipId(1));
-        rep.register_claim(ShipId(1));
-        rep.register_claim(ShipId(1));
-
-        assert_eq!(rep.reputation.len(), 1);
-
-        let sr = rep.get_reputation(ShipId(1)).expect("Sender should exist");
-
-        assert_eq!(sr.claims, 3);
-        assert_eq!(sr.contradicted, 0);
-    }
-    #[test]
-    fn test_multiple_senders() {
-        let mut rep = Reputation::new();
-
-        rep.register_claim(ShipId(1));
-        rep.register_claim(ShipId(1));
-        rep.register_claim(ShipId(1));
-
-        rep.register_claim(ShipId(2));
-        rep.register_claim(ShipId(2));
-
-        rep.register_claim(ShipId(3));
-
-        assert_eq!(rep.reputation.len(), 3);
-
-        let sr1 = rep.get_reputation(ShipId(1)).expect("Sender should exist");
-
-        assert_eq!(sr1.claims, 3);
-        assert_eq!(sr1.contradicted, 0);
-
-        let sr2 = rep.get_reputation(ShipId(2)).expect("Sender should exist");
-
-        assert_eq!(sr2.claims, 2);
-        assert_eq!(sr2.contradicted, 0);
-
-        let sr3 = rep.get_reputation(ShipId(3)).expect("Sender should exist");
-
-        assert_eq!(sr3.claims, 1);
-        assert_eq!(sr3.contradicted, 0);
-    }
-    #[test]
-    fn test_unknown_sender() {
-        let mut rep = Reputation::new();
-
-        rep.register_claim(ShipId(1));
-
-        assert_eq!(rep.reputation.len(), 1);
-
-        let sr1 = rep.get_reputation(ShipId(2));
-        assert!(sr1.is_none());
-    }
-    #[test]
-    fn test_contradiction_unknown_sender() {
-        let mut rep = Reputation::new();
-
-        rep.register_contradiction(ShipId(1));
-
-        assert_eq!(rep.reputation.len(), 0);
-    }
-    #[test]
-    fn test_sender_contradiction() {
-        let mut rep = Reputation::new();
-
-        rep.register_claim(ShipId(1));
-        rep.register_claim(ShipId(1));
-        rep.register_claim(ShipId(1));
-
-        rep.register_claim(ShipId(2));
-        rep.register_claim(ShipId(2));
-
-        rep.register_contradiction(ShipId(1));
-        rep.register_contradiction(ShipId(1));
-
-        let sr1 = rep.get_reputation(ShipId(1)).expect("Sender should exist");
-        let sr2 = rep.get_reputation(ShipId(2)).expect("Sender should exist");
-        assert_eq!(sr1.claims, 3);
-        assert_eq!(sr1.contradicted, 2);
-        assert_eq!(sr2.claims, 2);
-        assert_eq!(sr2.contradicted, 0);
+        false
     }
 
-    #[test]
-    fn test_evaluate_no_proposals() {
-        let alleanza = AllianceState::new();
-        let reputation = Reputation::new();
-
-        let risultato = evaluate_alliance(&alleanza, &reputation);
-
-        assert_eq!(risultato, AllianceAdvice::None);
+    fn len(&self) -> usize {
+        self.letters.len()
     }
-    #[test]
-    fn test_evaluate_existing_ally() {
-        let mut alleanza = AllianceState::new();
-        let reputation = Reputation::new();
-
-        alleanza.form_alliance(ShipId(2));
-        alleanza.receive_proposal(ShipId(3));
-
-        let risultato = evaluate_alliance(&alleanza, &reputation);
-
-        assert_eq!(risultato, AllianceAdvice::None);
-    }
-    #[test]
-    fn test_evaluate_proposals() {
-        let mut alleanza = AllianceState::new();
-        let reputation = Reputation::new();
-
-        alleanza.receive_proposal(ShipId(5));
-
-        let risultato = evaluate_alliance(&alleanza, &reputation);
-        assert_eq!(risultato, AllianceAdvice::Accept(ShipId(5)));
-        alleanza.receive_proposal(ShipId(2));
-        alleanza.receive_proposal(ShipId(3));
-        let risultato2 = evaluate_alliance(&alleanza, &reputation);
-        assert_eq!(risultato2, AllianceAdvice::Accept(ShipId(2)));
+    pub(crate) fn into_letters(self) -> Vec<Letter> {
+        self.letters
     }
 }
-//Outbox
-//MessagePolicy
-//Rischio dell'alleato
 
-// legato alle proposte
-/*Non ha senso aggiungere altri test adesso, perché la funzione non implementa ancora la valutazione della distanza, della reputazione e del rischio.*/
+/// Defines a strategy for proposing outgoing messages.
+pub(crate) trait MessagePolicy {
+    /// Returns the letters proposed for the current round.
+    fn propose_letters(&self, snapshot: &GameSnapshot, memory: &ShipMemory) -> Vec<Letter>;
+}
+/// A policy that never sends messages.
+#[derive(Debug, Default)]
+pub(crate) struct NoMessages;
+
+impl MessagePolicy for NoMessages {
+    fn propose_letters(&self, _snapshot: &GameSnapshot, _memory: &ShipMemory) -> Vec<Letter> {
+        Vec::new()
+    }
+}
+/// Describes the potential threat posed by our current ally.
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AllyRisk {
+    /// Identifier of our current ally.
+    pub(crate) ally: ShipId,
+
+    /// Current distance, if the ally's position is known.
+    pub(crate) distance: Option<u32>,
+
+    /// Direct mutual visibility, if the positions are known.
+    pub(crate) mutually_visible: Option<bool>,
+
+    /// Last observed round in which the ally fired at us.
+    pub(crate) last_attack: Option<Round>,
+}
+fn assess_ally_risk(world: &StaticWorld, snapshot: &GameSnapshot, opponents: &OpponentMemory) -> Option<AllyRisk> {
+    let ally = snapshot.me().ally()?;
+    let distance = ship_distance(snapshot, ally);
+    let mutually_visible = if let Some(ship) = snapshot.visible_ship(ally) {
+        let we_see_ally = visible(
+            world.map(),
+            snapshot.me().position(),
+            ship.position(),
+            world.params().vision_range,
+        );
+        let ally_see_us = visible(
+            world.map(),
+            ship.position(),
+            snapshot.me().position(),
+            world.params().vision_range,
+        );
+        Some(we_see_ally && ally_see_us)
+    } else {
+        None
+    };
+    let last_attack = if let Some(opponent) = opponents.get_opponent(ally) {
+        opponent.last_attack()
+    } else {
+        None
+    };
+    Some(AllyRisk {
+        ally,
+        distance,
+        mutually_visible,
+        last_attack,
+    })
+}
+/// A policy that requests clues from the current ally.
+#[derive(Debug, Default)]
+pub(crate) struct RequestInformation;
+impl MessagePolicy for RequestInformation {
+    fn propose_letters(&self, _snapshot: &GameSnapshot, memory: &ShipMemory) -> Vec<Letter> {
+        if let Some(ally) = memory.alliance_state().get_ally() {
+            let lettera = Letter {
+                to: ally,
+                clues: Vec::new(),
+                text: String::from("Do you have any clues to share?"),
+            };
+            return vec![lettera];
+        }
+        Vec::new()
+    }
+}
+/// A policy that sends potentially misleading clues to opponents.
+#[derive(Debug, Default)]
+pub(crate) struct FalseSignals;
+
+impl MessagePolicy for FalseSignals {
+    fn propose_letters(&self, snapshot: &GameSnapshot, memory: &ShipMemory) -> Vec<Letter> {
+        let ally = memory.alliance_state().get_ally();
+        for i in snapshot.visible_ships() {
+            if Some(i.id()) == ally {
+                continue;
+            }
+            let clue = Clue::Within {
+                centre: snapshot.me().position(),
+                radius: 1,
+            };
+            let lettera = Letter {
+                to: i.id(),
+                clues: vec![clue],
+                text: String::from("I found a promising clue."),
+            };
+
+            return vec![lettera];
+        }
+
+        Vec::new()
+    }
+}
+pub(crate) fn build_outbox(
+    world: &StaticWorld,
+    snapshot: &GameSnapshot,
+    memory: &ShipMemory,
+    policy: &dyn MessagePolicy,
+) -> Outbox {
+    let lettere = policy.propose_letters(snapshot, memory);
+    let mut outbox = Outbox::new();
+
+    for lettera in lettere {
+        outbox.add_letter(lettera, world);
+    }
+
+    outbox
+}
+
+#[cfg(test)]
+mod tests;

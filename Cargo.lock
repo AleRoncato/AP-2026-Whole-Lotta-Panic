@@ -156,15 +156,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aho-corasick"
-version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -207,7 +198,7 @@ dependencies = [
 [[package]]
 name = "ap-2026-common-code-clues"
 version = "0.1.0"
-source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=700e59a213347cf6a1c1140a41f50528e492b351#700e59a213347cf6a1c1140a41f50528e492b351"
 dependencies = [
  "ap-2026-common-code-geometry",
 ]
@@ -215,7 +206,7 @@ dependencies = [
 [[package]]
 name = "ap-2026-common-code-geometry"
 version = "0.1.0"
-source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=700e59a213347cf6a1c1140a41f50528e492b351#700e59a213347cf6a1c1140a41f50528e492b351"
 dependencies = [
  "ap-2026-common-code-shared",
  "thiserror 2.0.21",
@@ -224,10 +215,22 @@ dependencies = [
 [[package]]
 name = "ap-2026-common-code-islandtrait"
 version = "0.1.0"
-source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=700e59a213347cf6a1c1140a41f50528e492b351#700e59a213347cf6a1c1140a41f50528e492b351"
 dependencies = [
  "ap-2026-common-code-clues",
  "ap-2026-common-code-shared",
+]
+
+[[package]]
+name = "ap-2026-common-code-messages"
+version = "0.1.0"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=700e59a213347cf6a1c1140a41f50528e492b351#700e59a213347cf6a1c1140a41f50528e492b351"
+dependencies = [
+ "ap-2026-common-code-clues",
+ "ap-2026-common-code-geometry",
+ "ap-2026-common-code-shared",
+ "ap-2026-common-code-views",
+ "crossbeam-channel",
 ]
 
 [[package]]
@@ -243,12 +246,12 @@ dependencies = [
 [[package]]
 name = "ap-2026-common-code-shared"
 version = "0.1.0"
-source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=700e59a213347cf6a1c1140a41f50528e492b351#700e59a213347cf6a1c1140a41f50528e492b351"
 
 [[package]]
 name = "ap-2026-common-code-views"
 version = "0.1.0"
-source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=700e59a213347cf6a1c1140a41f50528e492b351#700e59a213347cf6a1c1140a41f50528e492b351"
 dependencies = [
  "ap-2026-common-code-clues",
  "ap-2026-common-code-geometry",
@@ -259,7 +262,7 @@ dependencies = [
 [[package]]
 name = "ap-2026-common-code-wind"
 version = "0.1.0"
-source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=03a0a231da83879bd2f320f12f698bb3c9c9ff15#03a0a231da83879bd2f320f12f698bb3c9c9ff15"
+source = "git+https://github.com/SharedCode-UniTn-AP-2026/Common_Code-AP_2026.git?rev=700e59a213347cf6a1c1140a41f50528e492b351#700e59a213347cf6a1c1140a41f50528e492b351"
 dependencies = [
  "ap-2026-common-code-geometry",
  "ap-2026-common-code-shared",
@@ -3149,6 +3152,7 @@ dependencies = [
  "ap-2026-common-code-geometry",
  "ap-2026-common-code-islandtrait",
  "ap-2026-common-code-logging",
+ "ap-2026-common-code-messages",
  "ap-2026-common-code-shared",
  "ap-2026-common-code-views",
  "ap-2026-common-code-wind",

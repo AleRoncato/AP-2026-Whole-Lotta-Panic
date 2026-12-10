@@ -3,10 +3,10 @@
 
 use crate::agent::Action;
 use crate::brain::state::State;
-use crate::brain::{DecisionContext, DecisionModule, StateEvaluation};
+use crate::brain::{DecisionContext, DecisionModule, MAX_UTILITY, StateEvaluation};
 use crate::routing::{NavGoal, RouteStatus, min_steps_to_island, plan_from_here};
 use geometry::Cell;
-use scoring::{MAX_FACTOR, island_benefit, island_status, remaining_wait, score};
+use scoring::{island_benefit, island_status, remaining_wait, score};
 use shared::IslandId;
 use std::collections::HashMap;
 
@@ -161,7 +161,7 @@ fn evaluate_treasure(ctx: &DecisionContext<'_>, candidates: &mut Vec<StateEvalua
         return;
     }
 
-    let Some(utility) = score(ctx, MAX_FACTOR, distance, &[treasure]) else {
+    let Some(utility) = score(ctx, MAX_UTILITY, distance, &[treasure]) else {
         return;
     };
 
