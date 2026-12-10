@@ -1,9 +1,10 @@
 use crate::agent::Action;
 use crate::brain::state::State;
 use crate::brain::{DecisionContext, DecisionModule, StateEvaluation};
-use crate::routing::{NavGoal, RouteStep, plan_from_here};
-
+use crate::routing::{NavGoal, RouteStep, min_steps_to_island, plan_from_here};
 use crate::world::SeenShip;
+
+use shared::IslandId;
 
 #[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
 pub(crate) struct SurvivalModule;
@@ -18,9 +19,13 @@ const RISK_PER_ENEMY: u32 = 500;
 /// The top of the 0-1000 scale shared by utilities of all the modules.
 const MAX_FACTOR: u32 = 1_000;
 
+/// Utility lost for each step to the island. A placeholder.
+const COST_PER_STEP: u32 = 50;
+
 impl DecisionModule for SurvivalModule {
     fn evaluate(ctx: &DecisionContext<'_>, _current: State, candidates: &mut Vec<StateEvaluation>) {
         evaluate_flee(ctx, candidates);
+        evaluate_repair(ctx, candidates);
     }
 
     fn select_action(ctx: &DecisionContext<'_>, state: State) -> Action {
@@ -60,6 +65,54 @@ fn evaluate_flee(ctx: &DecisionContext<'_>, candidates: &mut Vec<StateEvaluation
         state: State::Flee,
         utility,
     });
+}
+
+/// Proposes `Repair` for each island known to repair us, when the hull
+/// is not full: worth more the more damaged we are and the closer the
+/// island. The island we are moored at costs nothing, so we stay until
+/// the hull is full.
+#[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
+fn evaluate_repair(ctx: &DecisionContext<'_>, candidates: &mut Vec<StateEvaluation>) {
+    let damage = damage_taken(ctx);
+    if damage == 0 {
+        return;
+    }
+
+    let islands = ctx.world.islands();
+
+    // Sorting by ids to keep a deterministic order, as the HashMap
+    // does not keep a fixed order.
+    let mut island_ids: Vec<IslandId> = islands.keys().copied().collect();
+    island_ids.sort_unstable();
+
+    let position = ctx.snapshot.me().position();
+
+    for id in island_ids {
+        let island_cells = &islands[&id];
+        // Skip this island if it does not offer a repair or if we don't know
+        // whether it does.
+        if ctx
+            .memory
+            .island_stats(id)
+            .is_none_or(|stats| stats.offers_repair() != Some(true))
+        {
+            continue;
+        }
+
+        let Some(steps) = min_steps_to_island(island_cells, position) else {
+            continue;
+        };
+
+        let cost = steps.saturating_mul(COST_PER_STEP).min(MAX_FACTOR);
+
+        // No need to use saturating sub as cost is capped at `MAX_FACTOR`.
+        let utility = damage.midpoint(MAX_FACTOR - cost);
+
+        candidates.push(StateEvaluation {
+            state: State::Repair { island: id },
+            utility,
+        });
+    }
 }
 
 /// Returns this round's action to flee the nearest visible enemy.
