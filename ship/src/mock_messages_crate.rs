@@ -7,6 +7,7 @@ use crate::world::{ObservationEvent, OwnState, SeenShip};
 
 use clue::Clue;
 use geometry::{Cell, DefaultMap, Direction};
+use logging::Loggable;
 use shared::TurnToken;
 use shared::{IslandId, Params, Round, Seed, ShipId};
 pub(crate) use views::Event;
@@ -100,4 +101,16 @@ pub(crate) enum ShipToAdmiralty {
         action: Action,
         outbox: Vec<Letter>,
     },
+}
+
+impl Loggable for AdmiraltyToShip {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Welcome { .. } => "Welcome",
+            Self::RoundOpen { .. } => "RoundOpen",
+            Self::RoundResult { .. } => "RoundResult",
+            Self::Rejected { .. } => "Rejected",
+            Self::GameOver { .. } => "GameOver",
+        }
+    }
 }

@@ -20,8 +20,13 @@ use crate::world::{
 };
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender};
 use geometry::{Cell, Map, Terrain};
+use logging::Dir::Recv;
+use logging::Source::Ship;
+use logging::{Dir, Fields, LogContext, Loggable, ShipRound, Source, error, info, trace, warn};
 use shared::{IslandId, Round, ShipId};
+use std::fmt::{Debug, Formatter};
 use std::time::{Duration, Instant};
+use views::Rejection;
 
 /// Temporary action type; replace with the official protocol type.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)] // proposed
@@ -53,7 +58,6 @@ pub struct RoundPlan {
 }
 
 /// Coordinates the Ship subsystems.
-#[derive(Debug)]
 pub struct ShipAgent {
     world: Option<StaticWorld>,
     memory: ShipMemory,
@@ -68,6 +72,7 @@ pub struct ShipAgent {
     receiver: Receiver<AdmiraltyToShip>,
     sender: Sender<ShipToAdmiralty>,
     last_opened_round: Option<Round>,
+    ship_round: Option<ShipRound>,
 }
 
 const MAX_LETTERS: usize = 3;
@@ -93,6 +98,7 @@ impl ShipAgent {
             sender,
             receiver,
             last_opened_round: None,
+            ship_round: None,
         }
     }
 
@@ -427,14 +433,23 @@ impl ShipAgent {
         while self.state != AgentState::Terminated {
             let message = match self.receiver.recv() {
                 Ok(msg) => msg,
-                Err(_) => {
+                Err(err) => {
+                    let context = self.log_context(self.last_opened_round, Some(Recv));
+                    error(context, Fields::default(), err);
+
                     self.terminate();
                     break;
                 }
             };
 
+            self.update_round_scope(&message);
+
+            self.log_adm_to_ship(&message);
+
             match message {
                 AdmiraltyToShip::Welcome(welcome) => {
+                    let context = self.log_context(None, Some(Recv));
+
                     let world = adapt_welcome(welcome);
                     self.initialize_world(world);
                 }
@@ -445,6 +460,7 @@ impl ShipAgent {
                     view,
                     token,
                 } => {
+                    self.ship_round = Some(ShipRound::enter(self.world.as_ref().unwrap().id(), round));
                     let started_at = Instant::now();
 
                     let budget = Duration::from_millis(u64::from(deadline_ms));
@@ -484,6 +500,11 @@ impl ShipAgent {
                     let remaining = budget.saturating_sub(started_at.elapsed());
 
                     if remaining.is_zero() {
+                        warn(
+                            self.log_context(Some(round), None),
+                            Fields::default(),
+                            "Violated round deadline",
+                        );
                         self.record_missed_submission(round);
                         continue;
                     }
@@ -525,6 +546,53 @@ impl ShipAgent {
                 AdmiraltyToShip::GameOver { .. } => {
                     self.terminate();
                 }
+            }
+        }
+    }
+
+    fn log_context(&self, round: Option<Round>, dir: Option<Dir>) -> LogContext {
+        let id = self.world.as_ref().unwrap().id();
+        LogContext {
+            ship: Some(id),
+            dir,
+            round,
+            ..LogContext::new(Ship(id))
+        }
+    }
+
+    fn log_adm_to_ship(&self, message: &AdmiraltyToShip) {
+        let round = match message {
+            AdmiraltyToShip::Welcome(_) => None,
+
+            AdmiraltyToShip::RoundOpen { round, .. }
+            | AdmiraltyToShip::RoundResult { round, .. }
+            | AdmiraltyToShip::Rejected { round, .. }
+            | AdmiraltyToShip::GameOver { round, .. } => Some(*round),
+        };
+
+        let context = self.log_context(round, Some(Recv));
+
+        info(context, Fields::default(), "AdmiraltyToShip Received");
+        message.log(context);
+
+        if let AdmiraltyToShip::GameOver { reason, outcome, .. } = message {
+            info(
+                context,
+                Fields::default(),
+                format_args!("Game over: {reason:?}; Outcome: {outcome:?}"),
+            );
+        }
+
+        if let AdmiraltyToShip::Rejected { reason, .. } = message {
+            info(context, Fields::default(), format_args!("Rejection: {reason:?}"));
+        }
+    }
+
+    fn update_round_scope(&mut self, message: &AdmiraltyToShip) {
+        if let AdmiraltyToShip::RoundOpen { round, .. } = message {
+            if let Some(world) = self.world.as_ref() {
+                self.ship_round = None;
+                self.ship_round = Some(ShipRound::enter(world.id(), *round));
             }
         }
     }
