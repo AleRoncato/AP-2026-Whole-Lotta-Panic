@@ -9,6 +9,9 @@ use shared::IslandId;
 #[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
 pub(crate) struct SurvivalModule;
 
+/// The top of the 0-1000 scale shared by utilities of all the modules.
+const MAX_FACTOR: u32 = 1_000;
+
 /// Cells to keep beyond the bombard range of the ship we flee: it moves
 /// too in the next round. A placeholder.
 const FLEE_MARGIN: u32 = 3;
@@ -16,8 +19,6 @@ const FLEE_MARGIN: u32 = 3;
 /// Danger added by each enemy within reach: two enemies are as bad as it
 /// gets. A placeholder.
 const RISK_PER_ENEMY: u32 = 500;
-/// The top of the 0-1000 scale shared by utilities of all the modules.
-const MAX_FACTOR: u32 = 1_000;
 
 /// Utility lost for each step to the island. A placeholder.
 const COST_PER_STEP: u32 = 50;
@@ -43,10 +44,11 @@ impl DecisionModule for SurvivalModule {
 #[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
 fn evaluate_flee(ctx: &DecisionContext<'_>, candidates: &mut Vec<StateEvaluation>) {
     let position = ctx.snapshot.me().position();
-    let bombard_range = ctx.world.params().bombard_range;
+    // An enemy one cell beyond its range can hit us next round, after moving.
+    let reach = ctx.world.params().bombard_range.saturating_add(1);
 
     let threats = enemies(ctx)
-        .filter(|enemy| enemy.position().distance(position) <= bombard_range + 1)
+        .filter(|enemy| enemy.position().distance(position) <= reach)
         .count();
 
     if threats == 0 {
@@ -121,8 +123,7 @@ fn evaluate_repair(ctx: &DecisionContext<'_>, candidates: &mut Vec<StateEvaluati
 /// enemy is in sight, or if the wind or the land leave no way out now.
 #[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
 fn select_action_flee(ctx: &DecisionContext<'_>) -> Action {
-    let me = ctx.snapshot.me();
-    let position = me.position();
+    let position = ctx.snapshot.me().position();
 
     let Some(nearest_ship) = enemies(ctx).min_by_key(|ship| ship.position().distance(position)) else {
         return Action::Hold;
@@ -177,13 +178,13 @@ fn select_action_repair(ctx: &DecisionContext<'_>, island: IslandId) -> Action {
 /// Returns an iterator over the visible ships that does not include
 /// us nor our ally.
 fn enemies<'a>(ctx: &'a DecisionContext<'_>) -> impl Iterator<Item = &'a SeenShip> {
-    let me = ctx.snapshot.me();
     let my_id = ctx.world.id();
+    let ally = ctx.snapshot.me().ally();
 
     ctx.snapshot
         .visible_ships()
         .iter()
-        .filter(move |ship| ship.id() != my_id && Some(ship.id()) != me.ally())
+        .filter(move |ship| ship.id() != my_id && Some(ship.id()) != ally)
 }
 
 /// How damaged we are, on the 0-1000 scale: 0 with a full hull,
