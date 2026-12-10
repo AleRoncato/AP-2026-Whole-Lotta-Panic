@@ -9,5 +9,3 @@ mod mock_messages_crate;
 mod opponents;
 mod routing;
 mod world;
-
-pub use agent::ShipAgent;
