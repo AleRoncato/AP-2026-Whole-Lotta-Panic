@@ -1,13 +1,13 @@
 use super::*;
 use crate::clues::ClueInfos;
 use crate::diplomacy::DiplomaticReport;
-use crate::memory::ShipMemory;
+use crate::memory::{ShipMemory, update_memory};
 use crate::opponents::OpponentMemory;
 use crate::routing::NavigationPlan;
 use crate::world::test_support::SnapshotBuilder;
-use crate::world::{GameSnapshot, StaticWorld};
+use crate::world::{GameSnapshot, IslandEvent, Observation, ObservationEvent, StaticWorld};
 use geometry::{Cell, DefaultMap, Terrain};
-use shared::{Params, ShipId};
+use shared::{IslandId, Params, ShipId};
 use std::time::{Duration, Instant};
 
 const MY_ID: ShipId = ShipId(0);
@@ -18,16 +18,30 @@ const BOMBARD_RANGE: u32 = 2;
 const HULL_STRENGTH: u32 = 3;
 const ORIGIN: Cell = Cell { q: 0, r: 0 };
 
-/// Open sea of radius 12 where we are `MY_ID`, with `BOMBARD_RANGE` and
-/// the given hull strength.
-fn world_with_hull(hull_strength: u32) -> StaticWorld {
-    let map =
-        DefaultMap::try_new(12, ORIGIN.disc(12).map(|cell| (cell, Terrain::Clear))).expect("test map should be valid");
+/// Sea of radius 12 where we are `MY_ID`, with `BOMBARD_RANGE` and the
+/// given hull strength. The cells in `islands` belong to those islands.
+fn world_with(hull_strength: u32, islands: &[(Cell, IslandId)]) -> StaticWorld {
+    let map = DefaultMap::try_new(
+        12,
+        ORIGIN.disc(12).map(|cell| {
+            let terrain = islands
+                .iter()
+                .find(|(island_cell, _)| *island_cell == cell)
+                .map_or(Terrain::Clear, |&(_, island)| Terrain::Island(island));
+            (cell, terrain)
+        }),
+    )
+    .expect("test map should be valid");
     let params = Params::default()
         .with_bombard_range(BOMBARD_RANGE)
         .with_hull_strength(hull_strength);
 
     StaticWorld::new(MY_ID, ShipId::ALL.to_vec(), params, map, 0)
+}
+
+/// Open sea with the given hull strength.
+fn world_with_hull(hull_strength: u32) -> StaticWorld {
+    world_with(hull_strength, &[])
 }
 
 /// Open sea with a hull strength of `HULL_STRENGTH`.
@@ -38,8 +52,17 @@ fn test_world() -> StaticWorld {
 /// Calls `f` with a context made of `world` and `snapshot`, empty
 /// memories, no Clues and no diplomacy.
 fn with_context<T>(world: &StaticWorld, snapshot: &GameSnapshot, f: impl FnOnce(&DecisionContext<'_>) -> T) -> T {
+    with_memory_context(world, snapshot, &ShipMemory::new(), f)
+}
+
+/// Like `with_context`, with `memory` as the ship's memory.
+fn with_memory_context<T>(
+    world: &StaticWorld,
+    snapshot: &GameSnapshot,
+    memory: &ShipMemory,
+    f: impl FnOnce(&DecisionContext<'_>) -> T,
+) -> T {
     let report = DiplomaticReport::default();
-    let memory = ShipMemory::new();
     let clues = ClueInfos::new(world.map().clone());
     let opponents = OpponentMemory::new();
     let ctx = DecisionContext {
@@ -47,7 +70,7 @@ fn with_context<T>(world: &StaticWorld, snapshot: &GameSnapshot, f: impl FnOnce(
         snapshot,
         report: &report,
         observations: &[],
-        memory: &memory,
+        memory,
         opponents: &opponents,
         trusted_treasure: None,
         deadline: Instant::now() + Duration::from_secs(1),
@@ -225,7 +248,7 @@ fn module_evaluate_proposes_flee() {
 }
 
 #[test]
-fn module_select_action_flees_and_holds_for_the_other_states() {
+fn module_select_action_flees_and_holds_for_the_other_modules_states() {
     let world = test_world();
     let snapshot = snapshot(1, &[(ENEMY, Cell { q: 2, r: 0 })]);
 
@@ -233,13 +256,215 @@ fn module_select_action_flees_and_holds_for_the_other_states() {
     let expected = with_context(&world, &snapshot, select_action_flee);
     assert_eq!(flee, expected);
 
-    let repair = with_context(&world, &snapshot, |ctx| {
-        SurvivalModule::select_action(
-            ctx,
-            State::Repair {
-                island: shared::IslandId(1),
-            },
-        )
+    let other = with_context(&world, &snapshot, |ctx| {
+        SurvivalModule::select_action(ctx, State::GatherClue { island: NEAR })
     });
-    assert_eq!(repair, Action::Hold);
+    assert_eq!(other, Action::Hold);
+}
+
+// --- Repair ---
+
+const NEAR: IslandId = IslandId(1);
+const FAR: IslandId = IslandId(2);
+const UNKNOWN: IslandId = IslandId(3);
+
+/// Three one-cell islands east of `ORIGIN`: `NEAR` 2 cells away (1 step),
+/// `FAR` 6 cells away (5 steps) and `UNKNOWN` 3 cells away (2 steps).
+fn repair_world() -> StaticWorld {
+    world_with(
+        HULL_STRENGTH,
+        &[
+            (Cell { q: 2, r: 0 }, NEAR),
+            (Cell { q: 6, r: 0 }, FAR),
+            (Cell { q: 0, r: 3 }, UNKNOWN),
+        ],
+    )
+}
+
+/// The memory after the given islands repaired us, one per round.
+fn memory_repaired_by(islands: &[IslandId]) -> ShipMemory {
+    let observations: Vec<Observation> = (1..)
+        .zip(islands)
+        .map(|(round, &island)| Observation {
+            round,
+            observation_event: ObservationEvent::Island(IslandEvent::RepairService { island, hull: 1 }),
+        })
+        .collect();
+    let snapshot = SnapshotBuilder::new().round(10).build();
+
+    update_memory(&snapshot, &observations, ShipMemory::new(), MY_ID)
+}
+
+/// Runs `evaluate_repair` with `memory` and returns what it proposed.
+fn evaluate_repair_with(world: &StaticWorld, snapshot: &GameSnapshot, memory: &ShipMemory) -> Vec<StateEvaluation> {
+    with_memory_context(world, snapshot, memory, |ctx| {
+        let mut candidates = Vec::new();
+        evaluate_repair(ctx, &mut candidates);
+        candidates
+    })
+}
+
+/// The utility proposed for `Repair` at `island`, if any.
+fn repair_utility(candidates: &[StateEvaluation], island: IslandId) -> Option<u32> {
+    candidates
+        .iter()
+        .find(|candidate| candidate.state == State::Repair { island })
+        .map(|candidate| candidate.utility)
+}
+
+#[test]
+fn repair_is_not_proposed_with_a_full_hull() {
+    let world = repair_world();
+    let memory = memory_repaired_by(&[NEAR, FAR]);
+
+    assert!(evaluate_repair_with(&world, &snapshot(HULL_STRENGTH, &[]), &memory).is_empty());
+}
+
+#[test]
+fn repair_is_proposed_only_at_islands_that_repaired_us() {
+    let world = repair_world();
+    let memory = memory_repaired_by(&[NEAR, FAR]);
+
+    let states: Vec<State> = evaluate_repair_with(&world, &snapshot(2, &[]), &memory)
+        .into_iter()
+        .map(|candidate| candidate.state)
+        .collect();
+
+    assert_eq!(
+        states,
+        vec![State::Repair { island: NEAR }, State::Repair { island: FAR }],
+        "in id order, and never the unknown island"
+    );
+}
+
+#[test]
+fn repair_is_not_proposed_without_known_repairs() {
+    let world = repair_world();
+
+    assert!(evaluate_repair_with(&world, &snapshot(1, &[]), &ShipMemory::new()).is_empty());
+}
+
+#[test]
+fn repair_is_worth_more_the_closer_the_island() {
+    let world = repair_world();
+    let candidates = evaluate_repair_with(&world, &snapshot(2, &[]), &memory_repaired_by(&[NEAR, FAR]));
+
+    let near = repair_utility(&candidates, NEAR).expect("NEAR repaired us");
+    let far = repair_utility(&candidates, FAR).expect("FAR repaired us");
+
+    assert!(near > far);
+    assert_eq!(near, u32::midpoint(500, MAX_FACTOR - COST_PER_STEP));
+}
+
+#[test]
+fn repair_is_worth_more_the_more_damaged_we_are() {
+    let world = repair_world();
+    let memory = memory_repaired_by(&[NEAR]);
+
+    let damaged = repair_utility(&evaluate_repair_with(&world, &snapshot(2, &[]), &memory), NEAR);
+    let critical = repair_utility(&evaluate_repair_with(&world, &snapshot(1, &[]), &memory), NEAR);
+
+    assert!(damaged < critical);
+}
+
+#[test]
+fn the_island_we_are_moored_at_costs_nothing() {
+    let world = repair_world();
+    let snapshot = SnapshotBuilder::new()
+        .my_position(Cell { q: 1, r: 0 })
+        .moored_at(Some(NEAR))
+        .hull(1)
+        .build();
+
+    let candidates = evaluate_repair_with(&world, &snapshot, &memory_repaired_by(&[NEAR]));
+
+    assert_eq!(repair_utility(&candidates, NEAR), Some(MAX_FACTOR));
+}
+
+#[test]
+fn a_far_island_costs_at_most_the_whole_scale() {
+    let world = world_with(HULL_STRENGTH, &[(Cell { q: 12, r: 0 }, FAR)]);
+    let far_away = SnapshotBuilder::new()
+        .my_position(Cell { q: -12, r: 0 })
+        .hull(1)
+        .build();
+
+    let candidates = evaluate_repair_with(&world, &far_away, &memory_repaired_by(&[FAR]));
+
+    assert_eq!(repair_utility(&candidates, FAR), Some(u32::midpoint(MAX_FACTOR, 0)));
+}
+
+#[test]
+fn module_evaluate_proposes_repair_too() {
+    let world = repair_world();
+    let snapshot = snapshot(2, &[(ENEMY, Cell { q: -2, r: 0 })]);
+    let memory = memory_repaired_by(&[NEAR]);
+
+    let states: Vec<State> = with_memory_context(&world, &snapshot, &memory, |ctx| {
+        let mut candidates = Vec::new();
+        SurvivalModule::evaluate(ctx, State::default(), &mut candidates);
+        candidates
+    })
+    .into_iter()
+    .map(|candidate| candidate.state)
+    .collect();
+
+    assert_eq!(states, vec![State::Flee, State::Repair { island: NEAR }]);
+}
+
+#[test]
+fn repair_holds_while_moored_at_the_island() {
+    let world = repair_world();
+    let snapshot = SnapshotBuilder::new()
+        .my_position(Cell { q: 1, r: 0 })
+        .moored_at(Some(NEAR))
+        .hull(1)
+        .build();
+
+    assert_eq!(
+        with_context(&world, &snapshot, |ctx| select_action_repair(ctx, NEAR)),
+        Action::Hold
+    );
+}
+
+#[test]
+fn repair_moors_once_next_to_the_island() {
+    let world = repair_world();
+    let snapshot = SnapshotBuilder::new().my_position(Cell { q: 1, r: 0 }).hull(1).build();
+
+    assert_eq!(
+        with_context(&world, &snapshot, |ctx| select_action_repair(ctx, NEAR)),
+        Action::Moor { island: NEAR }
+    );
+}
+
+#[test]
+fn repair_moves_towards_a_far_island() {
+    let world = repair_world();
+    let snapshot = snapshot(1, &[]);
+    let island = Cell { q: 6, r: 0 };
+
+    let action = with_context(&world, &snapshot, |ctx| select_action_repair(ctx, FAR));
+
+    let Action::Move { to } = action else {
+        panic!("expected a move towards FAR, got {action:?}");
+    };
+    assert!(
+        to.distance(island) < ORIGIN.distance(island),
+        "the move takes us closer"
+    );
+}
+
+#[test]
+fn module_select_action_goes_to_repair() {
+    let world = repair_world();
+    let snapshot = SnapshotBuilder::new().my_position(Cell { q: 1, r: 0 }).hull(1).build();
+
+    assert_eq!(
+        with_context(&world, &snapshot, |ctx| SurvivalModule::select_action(
+            ctx,
+            State::Repair { island: NEAR }
+        )),
+        Action::Moor { island: NEAR }
+    );
 }
