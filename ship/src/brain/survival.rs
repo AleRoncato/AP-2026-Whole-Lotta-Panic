@@ -49,23 +49,12 @@ fn evaluate_flee(ctx: &DecisionContext<'_>, candidates: &mut Vec<StateEvaluation
         return;
     }
 
-    let hull_strength = ctx.world.params().hull_strength;
-    let hull = ctx.snapshot.me().hull();
-
-    // damage_taken = (hull_strength - hull) * MAX_FACTOR / (hull_strength - 1)
-    // 0 with a full hull, MAX_FACTOR with a hull of 1. With a hull strength
-    // of 1 every hit sinks us: as damaged as we can be. Saturating and checked
-    // operations keep odd parameters from panicking.
-    let damage_taken = hull_strength
-        .saturating_sub(hull)
-        .saturating_mul(MAX_FACTOR)
-        .checked_div(hull_strength.saturating_sub(1))
-        .map_or(MAX_FACTOR, |damage| damage.min(MAX_FACTOR));
+    let damage = damage_taken(ctx);
 
     let threats = u32::try_from(threats).unwrap_or(u32::MAX);
     let risk = threats.saturating_mul(RISK_PER_ENEMY).min(MAX_FACTOR);
 
-    let utility = damage_taken.midpoint(risk);
+    let utility = damage.midpoint(risk);
 
     candidates.push(StateEvaluation {
         state: State::Flee,
@@ -114,6 +103,23 @@ fn enemies<'a>(ctx: &'a DecisionContext<'_>) -> impl Iterator<Item = &'a SeenShi
         .visible_ships()
         .iter()
         .filter(move |ship| ship.id() != my_id && Some(ship.id()) != me.ally())
+}
+
+/// How damaged we are, on the 0-1000 scale: 0 with a full hull,
+/// `MAX_FACTOR` with a hull of 1.
+fn damage_taken(ctx: &DecisionContext<'_>) -> u32 {
+    let hull_strength = ctx.world.params().hull_strength;
+    let hull = ctx.snapshot.me().hull();
+
+    // damage_taken = (hull_strength - hull) * MAX_FACTOR / (hull_strength - 1)
+    // 0 with a full hull, MAX_FACTOR with a hull of 1. With a hull strength
+    // of 1 every hit sinks us: as damaged as we can be. Saturating and checked
+    // operations keep odd parameters from panicking.
+    hull_strength
+        .saturating_sub(hull)
+        .saturating_mul(MAX_FACTOR)
+        .checked_div(hull_strength.saturating_sub(1))
+        .map_or(MAX_FACTOR, |damage| damage.min(MAX_FACTOR))
 }
 
 #[cfg(test)]
