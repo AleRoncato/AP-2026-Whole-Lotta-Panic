@@ -127,8 +127,7 @@ impl ShipAgent {
                         .is_some_and(|ship| me.position().distance(ship.position()) <= world.params().bombard_range)
             }
 
-            Action::ProposeAlliance { to } => to != world.id() && world.contains_ship(to),
-
+            Action::ProposeAlliance { to } => to != world.id() && world.contains_ship(to) && me.ally().is_none(),
             Action::AcceptAlliance { proposer } => {
                 proposer != world.id() && world.contains_ship(proposer) && me.ally().is_none()
             }
