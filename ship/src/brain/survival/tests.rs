@@ -2,6 +2,7 @@ use super::*;
 use crate::clues::ClueInfos;
 use crate::diplomacy::DiplomaticReport;
 use crate::memory::ShipMemory;
+use crate::opponents::OpponentMemory;
 use crate::routing::NavigationPlan;
 use crate::world::test_support::SnapshotBuilder;
 use crate::world::{GameSnapshot, StaticWorld};
@@ -34,18 +35,20 @@ fn test_world() -> StaticWorld {
     world_with_hull(HULL_STRENGTH)
 }
 
-/// Calls `f` with a context made of `world` and `snapshot`, an empty
-/// memory, no Clues and no diplomacy.
+/// Calls `f` with a context made of `world` and `snapshot`, empty
+/// memories, no Clues and no diplomacy.
 fn with_context<T>(world: &StaticWorld, snapshot: &GameSnapshot, f: impl FnOnce(&DecisionContext<'_>) -> T) -> T {
     let report = DiplomaticReport::default();
     let memory = ShipMemory::new();
     let clues = ClueInfos::new(world.map().clone());
+    let opponents = OpponentMemory::new();
     let ctx = DecisionContext {
         world,
         snapshot,
         report: &report,
         observations: &[],
         memory: &memory,
+        opponents: &opponents,
         trusted_treasure: None,
         deadline: Instant::now() + Duration::from_secs(1),
         clues: &clues,
