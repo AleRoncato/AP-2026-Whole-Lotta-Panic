@@ -3,14 +3,13 @@
 use crate::clues::ClueInfos;
 use crate::memory::AllianceState;
 use crate::memory::ShipMemory;
-use crate::mock_messages_crate::Letter;
 use crate::opponents::OpponentMemory;
 use crate::world::GameSnapshot;
 use crate::world::StaticWorld;
 use clue::Clue;
 use geometry::visible;
+use messages::messages::info_types::Letter;
 use shared::{Round, ShipId};
-
 /// Contains the diplomatic assessment for the current round.
 #[derive(Debug, Default)]
 pub(crate) struct DiplomaticReport {

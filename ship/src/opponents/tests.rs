@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::world::test_support::SnapshotBuilder;
 use geometry::{DefaultMap, Terrain};

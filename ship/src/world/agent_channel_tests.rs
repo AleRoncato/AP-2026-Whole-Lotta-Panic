@@ -26,29 +26,30 @@
 //! Include this as a test-only child module of mod so fixtures can
 //! construct OwnState without exposing its private fields in production.
 
-use super::OwnState;
 use crate::agent::{Action, ShipAgent};
-use crate::mock_messages_crate::{AdmiraltyToShip, EndReason, ShipToAdmiralty, Welcome};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 use geometry::{Cell, DefaultMap, Direction, Map, Terrain};
+use messages::messages::info_types::EndReason;
+use messages::messages::message_types::{AdmiraltyToShip, ShipToAdmiralty};
 use shared::{Params, Round, ShipId, TurnToken};
 use std::collections::{BTreeMap, BTreeSet};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use views::{KeyedSource, Rejection, ShipStatus, ShipView};
-
+type ShipMessage = AdmiraltyToShip<DefaultMap>;
 const WAIT: Duration = Duration::from_secs(10);
 const ROUND_BUDGET_MS: u32 = 5_000;
 
-fn welcome() -> AdmiraltyToShip {
+fn welcome() -> ShipMessage {
     let origin = Cell { q: 0, r: 0 };
-    AdmiraltyToShip::Welcome(Welcome {
+
+    AdmiraltyToShip::Welcome {
         ship: ShipId(1),
         roster: vec![ShipId(1), ShipId(2), ShipId(3), ShipId(4), ShipId(5), ShipId(6)],
         params: Params::default(),
         map: DefaultMap::try_new(5, origin.disc(5).map(|cell| (cell, Terrain::Clear))).expect("valid test map"),
         weather_seed: 1234,
-    })
+    }
 }
 
 #[derive(Debug)]
@@ -92,7 +93,7 @@ fn view() -> ShipView {
     }
 }
 
-fn start_agent() -> (Sender<AdmiraltyToShip>, Receiver<ShipToAdmiralty>, JoinHandle<()>) {
+fn start_agent() -> (Sender<ShipMessage>, Receiver<ShipToAdmiralty>, JoinHandle<()>) {
     let (to_ship, ship_rx) = bounded(4);
     let (ship_tx, from_ship) = bounded(4);
     let agent = ShipAgent::new(ship_rx, ship_tx);
@@ -100,7 +101,7 @@ fn start_agent() -> (Sender<AdmiraltyToShip>, Receiver<ShipToAdmiralty>, JoinHan
     (to_ship, from_ship, handle)
 }
 
-fn open_round(tx: &Sender<AdmiraltyToShip>, round: Round, deadline_ms: u32) {
+fn open_round(tx: &Sender<ShipMessage>, round: Round, deadline_ms: u32) {
     tx.send_timeout(
         AdmiraltyToShip::RoundOpen {
             round,
@@ -114,17 +115,21 @@ fn open_round(tx: &Sender<AdmiraltyToShip>, round: Round, deadline_ms: u32) {
     .expect("agent must receive RoundOpen");
 }
 
-fn finish_round(tx: &Sender<AdmiraltyToShip>, round: Round) {
+fn finish_round_with_rejection(tx: &Sender<ShipMessage>, round: Round, rejected: Option<Rejection>) {
     tx.send_timeout(
         AdmiraltyToShip::RoundResult {
             round,
-            view: view(),
             events: Vec::new(),
             inbox: Vec::new(),
+            rejected,
         },
         WAIT,
     )
     .expect("agent must receive RoundResult");
+}
+
+fn finish_round(tx: &Sender<ShipMessage>, round: Round) {
+    finish_round_with_rejection(tx, round, None);
 }
 
 fn expect_hold(rx: &Receiver<ShipToAdmiralty>, expected_round: Round) {
@@ -140,7 +145,7 @@ fn expect_hold(rx: &Receiver<ShipToAdmiralty>, expected_round: Round) {
     assert!(outbox.is_empty());
 }
 
-fn end_game(tx: Sender<AdmiraltyToShip>, rx: &Receiver<ShipToAdmiralty>, handle: JoinHandle<()>, round: Round) {
+fn end_game(tx: Sender<ShipMessage>, rx: &Receiver<ShipToAdmiralty>, handle: JoinHandle<()>, round: Round) {
     tx.send_timeout(
         AdmiraltyToShip::GameOver {
             round,
@@ -185,23 +190,25 @@ fn agent_continues_after_zero_budget_round() {
 #[test]
 fn agent_does_not_resubmit_after_rejection_or_duplicate_open() {
     let (tx, rx, handle) = start_agent();
+
     tx.send_timeout(welcome(), WAIT).expect("agent must receive Welcome");
+
     open_round(&tx, 1, ROUND_BUDGET_MS);
     expect_hold(&rx, 1);
-    tx.send_timeout(
-        AdmiraltyToShip::Rejected {
-            round: 1,
-            reason: Rejection::NotANeighbour,
-        },
-        WAIT,
-    )
-    .expect("agent must receive Rejected");
+
+    // Duplicate RoundOpen before receiving the result.
     open_round(&tx, 1, ROUND_BUDGET_MS);
-    finish_round(&tx, 1);
+
+    // Rejection is now part of RoundResult.
+    finish_round_with_rejection(&tx, 1, Some(Rejection::NotANeighbour));
+
+    // Duplicate RoundOpen after receiving the result.
     open_round(&tx, 1, ROUND_BUDGET_MS);
+
+    // The next legitimate round must still work.
     open_round(&tx, 2, ROUND_BUDGET_MS);
-    // A resubmission or duplicate submission would have round == 1.
     expect_hold(&rx, 2);
+
     finish_round(&tx, 2);
     end_game(tx, &rx, handle, 2);
 }
@@ -277,13 +284,24 @@ fn agent_recovers_after_full_channel_timeout() {
     end_game(to_ship, &from_ship, handle, 2);
 }
 
-#[test]
-fn adapter_round_open_preserves_ship_state() {
-    let AdmiraltyToShip::Welcome(data) = welcome() else {
+fn welcome_world() -> super::StaticWorld {
+    let AdmiraltyToShip::Welcome {
+        ship,
+        roster,
+        params,
+        map,
+        weather_seed,
+    } = welcome()
+    else {
         panic!("Expected Welcome");
     };
 
-    let world = super::adapt_welcome(data);
+    super::StaticWorld::new(ship, roster, params, map, weather_seed)
+}
+
+#[test]
+fn adapter_round_open_preserves_ship_state() {
+    let world = welcome_world();
 
     let origin = Cell { q: 0, r: 0 };
     let enemy_cell = Cell { q: 1, r: 0 };
@@ -333,11 +351,7 @@ fn adapter_round_open_preserves_ship_state() {
 }
 #[test]
 fn adapter_round_open_rejects_sunk_ship() {
-    let AdmiraltyToShip::Welcome(data) = welcome() else {
-        panic!("Expected Welcome");
-    };
-
-    let world = super::adapt_welcome(data);
+    let world = welcome_world();
 
     let mut sunk_view = view();
 

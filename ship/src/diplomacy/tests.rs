@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::memory::{ShipMemory, update_memory};
 use crate::world::test_support::SnapshotBuilder;

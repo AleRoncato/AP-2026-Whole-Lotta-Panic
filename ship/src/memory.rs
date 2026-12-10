@@ -28,13 +28,13 @@
 // - Add integration tests with actual protocol messages.
 // - Run final cargo test, cargo fmt and cargo clippy.
 
-use crate::agent::Action;
 use crate::world::{
     CombatEvent, DiplomacyEvent, GameSnapshot, IslandEvent, NavigationEvent, Observation, ObservationEvent,
     ObservedResult, ShotOutcome, SystemEvent, TreasureEvent,
 };
 use clue::Clue;
 use geometry::Cell;
+use messages::messages::info_types::Action;
 use shared::{IslandId, Round, ShipId};
 use std::collections::{BTreeMap, BTreeSet};
 use views::Rejection;

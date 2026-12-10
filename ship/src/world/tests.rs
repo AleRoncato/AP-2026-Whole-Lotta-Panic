@@ -404,7 +404,7 @@ fn adapter_preserves_delivered_message_round() {
         text: String::from("Alliance?"),
     }];
 
-    let observations = adapt_round_result(5, vec![Event::Moored { island: IslandId(1) }], inbox, me);
+    let observations = adapt_round_result(5, vec![Event::Moored { island: IslandId(1) }], inbox, None, me);
 
     assert_eq!(observations.len(), 2);
 
@@ -428,5 +428,21 @@ fn adapter_preserves_delivered_message_round() {
             clues: Vec::new(),
             round: 3,
         },)
+    );
+}
+
+#[test]
+fn adapter_round_result_preserves_rejection() {
+    let me = ShipId(1);
+    let reason = views::Rejection::NotANeighbour;
+
+    let observations = adapt_round_result(5, Vec::new(), Vec::new(), Some(reason), me);
+
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].round, 5);
+
+    assert_eq!(
+        observations[0].observation_event,
+        ObservationEvent::System(SystemEvent::ActionRejected { reason })
     );
 }
