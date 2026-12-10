@@ -1,7 +1,7 @@
 //! How much the exploration goals are worth: benefits, costs, risks
 //! and the utility made of them, on the shared 0-1000 scale.
 
-use crate::brain::DecisionContext;
+use crate::brain::{DecisionContext, MAX_UTILITY};
 use crate::memory::IslandStats;
 use geometry::Cell;
 use shared::Round;
@@ -22,7 +22,6 @@ pub(super) const W_BENEFIT: u32 = 2;
 pub(super) const W_COST: u32 = 1;
 pub(super) const W_RISK: u32 = 2;
 pub(super) const RISK_PER_ENEMY: u32 = 500;
-pub(super) const MAX_FACTOR: u32 = 1_000;
 
 /// Rounds a refusal counts as recent: the island is skipped after a
 /// refused `Moor`, and worth less after a refused Clue. A placeholder.
@@ -54,7 +53,7 @@ pub(super) fn rounds_left(ctx: &DecisionContext<'_>) -> u32 {
 }
 
 /// Risk of staying near an island with these cells, from 0 to
-/// `MAX_FACTOR`: `RISK_PER_ENEMY` for each ship seen this round within
+/// `MAX_UTILITY`: `RISK_PER_ENEMY` for each ship seen this round within
 /// bombard range of a cell, ourselves and our ally excluded. Ships out of
 /// sight are unknown, so the risk may be higher than this.
 pub(super) fn island_risk(ctx: &DecisionContext<'_>, cells: &[Cell]) -> u32 {
@@ -76,7 +75,7 @@ pub(super) fn island_risk(ctx: &DecisionContext<'_>, cells: &[Cell]) -> u32 {
 
     let enemies_near = u32::try_from(enemies_near).unwrap_or(u32::MAX);
 
-    enemies_near.saturating_mul(RISK_PER_ENEMY).min(MAX_FACTOR)
+    enemies_near.saturating_mul(RISK_PER_ENEMY).min(MAX_UTILITY)
 }
 
 /// Reads what we know of an island from its stats, at round `now`.
@@ -137,15 +136,15 @@ pub(super) fn remaining_wait(stats: Option<&IslandStats>, now: Round) -> u32 {
         .map_or(0, |wait| wait.value().saturating_sub(wait.age(now)))
 }
 
-/// Cost of spending `rounds` of the `rounds_left`, from 0 to `MAX_FACTOR`.
+/// Cost of spending `rounds` of the `rounds_left`, from 0 to `MAX_UTILITY`.
 pub(super) fn time_cost(rounds: u32, rounds_left: u32) -> u32 {
-    (rounds.saturating_mul(MAX_FACTOR) / rounds_left).min(MAX_FACTOR)
+    (rounds.saturating_mul(MAX_UTILITY) / rounds_left).min(MAX_UTILITY)
 }
 
-/// Utility from 0 to `MAX_FACTOR`: the weighted mean of the benefit, how
-/// cheap it is (`MAX_FACTOR − cost`) and how safe (`MAX_FACTOR − risk`).
+/// Utility from 0 to `MAX_UTILITY`: the weighted mean of the benefit, how
+/// cheap it is (`MAX_UTILITY − cost`) and how safe (`MAX_UTILITY − risk`).
 pub(super) fn utility(benefit: u32, cost: u32, risk: u32) -> u32 {
-    (W_BENEFIT * benefit + W_COST * (MAX_FACTOR.saturating_sub(cost)) + W_RISK * (MAX_FACTOR.saturating_sub(risk)))
+    (W_BENEFIT * benefit + W_COST * (MAX_UTILITY.saturating_sub(cost)) + W_RISK * (MAX_UTILITY.saturating_sub(risk)))
         / (W_BENEFIT + W_COST + W_RISK)
 }
 

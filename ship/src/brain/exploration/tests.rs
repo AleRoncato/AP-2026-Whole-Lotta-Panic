@@ -936,7 +936,10 @@ fn treasure_is_proposed_with_the_highest_benefit() {
     let candidates = evaluate_treasure_with(&world, &snapshot, Some(TREASURE));
 
     // Round 1 of 200: 5 cells over 200 rounds left, and no enemies.
-    assert_eq!(treasure_utility(&candidates), utility(MAX_FACTOR, time_cost(5, 200), 0));
+    assert_eq!(
+        treasure_utility(&candidates),
+        utility(MAX_UTILITY, time_cost(5, 200), 0)
+    );
 }
 
 #[test]
@@ -1049,15 +1052,15 @@ fn module_select_action_sails_to_the_treasure_of_the_state() {
 fn time_cost_grows_with_the_rounds_spent_up_to_the_cap() {
     assert_eq!(time_cost(0, 100), 0);
     assert_eq!(time_cost(3, 181), 16, "a few steps early on still cost something");
-    assert_eq!(time_cost(50, 100), MAX_FACTOR / 2);
-    assert_eq!(time_cost(100, 100), MAX_FACTOR);
-    assert_eq!(time_cost(u32::MAX, 1), MAX_FACTOR, "no overflow, and capped");
+    assert_eq!(time_cost(50, 100), MAX_UTILITY / 2);
+    assert_eq!(time_cost(100, 100), MAX_UTILITY);
+    assert_eq!(time_cost(u32::MAX, 1), MAX_UTILITY, "no overflow, and capped");
 }
 
 #[test]
 fn utility_stays_between_zero_and_the_maximum() {
-    assert_eq!(utility(MAX_FACTOR, 0, 0), MAX_FACTOR);
-    assert_eq!(utility(0, MAX_FACTOR, MAX_FACTOR), 0);
+    assert_eq!(utility(MAX_UTILITY, 0, 0), MAX_UTILITY);
+    assert_eq!(utility(0, MAX_UTILITY, MAX_UTILITY), 0);
     assert_eq!(
         utility(0, u32::MAX, u32::MAX),
         0,

@@ -1,6 +1,6 @@
 use crate::agent::Action;
 use crate::brain::state::State;
-use crate::brain::{DecisionContext, DecisionModule, StateEvaluation};
+use crate::brain::{DecisionContext, DecisionModule, MAX_UTILITY, StateEvaluation};
 use crate::routing::{NavGoal, RouteStatus, min_steps_to_island, plan_from_here};
 use crate::world::SeenShip;
 
@@ -8,9 +8,6 @@ use shared::IslandId;
 
 #[cfg_attr(not(test), expect(dead_code, reason = "The Agent does not run the Brain yet"))]
 pub(crate) struct SurvivalModule;
-
-/// The top of the 0-1000 scale shared by utilities of all the modules.
-const MAX_FACTOR: u32 = 1_000;
 
 /// Cells to keep beyond the bombard range of the ship we flee: it moves
 /// too in the next round. A placeholder.
@@ -58,7 +55,7 @@ fn evaluate_flee(ctx: &DecisionContext<'_>, candidates: &mut Vec<StateEvaluation
     let damage = damage_taken(ctx);
 
     let threats = u32::try_from(threats).unwrap_or(u32::MAX);
-    let risk = threats.saturating_mul(RISK_PER_ENEMY).min(MAX_FACTOR);
+    let risk = threats.saturating_mul(RISK_PER_ENEMY).min(MAX_UTILITY);
 
     let utility = damage.midpoint(risk);
 
@@ -104,10 +101,10 @@ fn evaluate_repair(ctx: &DecisionContext<'_>, candidates: &mut Vec<StateEvaluati
             continue;
         };
 
-        let cost = steps.saturating_mul(COST_PER_STEP).min(MAX_FACTOR);
+        let cost = steps.saturating_mul(COST_PER_STEP).min(MAX_UTILITY);
 
-        // No need to use saturating sub as cost is capped at `MAX_FACTOR`.
-        let utility = damage.midpoint(MAX_FACTOR - cost);
+        // No need to use saturating sub as cost is capped at `MAX_UTILITY`.
+        let utility = damage.midpoint(MAX_UTILITY - cost);
 
         candidates.push(StateEvaluation {
             state: State::Repair { island: id },
@@ -185,20 +182,20 @@ fn enemies<'a>(ctx: &'a DecisionContext<'_>) -> impl Iterator<Item = &'a SeenShi
 }
 
 /// How damaged we are, on the 0-1000 scale: 0 with a full hull,
-/// `MAX_FACTOR` with a hull of 1.
+/// `MAX_UTILITY` with a hull of 1.
 fn damage_taken(ctx: &DecisionContext<'_>) -> u32 {
     let hull_strength = ctx.world.params().hull_strength;
     let hull = ctx.snapshot.me().hull();
 
-    // damage_taken = (hull_strength - hull) * MAX_FACTOR / (hull_strength - 1)
-    // 0 with a full hull, MAX_FACTOR with a hull of 1. With a hull strength
+    // damage_taken = (hull_strength - hull) * MAX_UTILITY / (hull_strength - 1)
+    // 0 with a full hull, MAX_UTILITY with a hull of 1. With a hull strength
     // of 1 every hit sinks us: as damaged as we can be. Saturating and checked
     // operations keep odd parameters from panicking.
     hull_strength
         .saturating_sub(hull)
-        .saturating_mul(MAX_FACTOR)
+        .saturating_mul(MAX_UTILITY)
         .checked_div(hull_strength.saturating_sub(1))
-        .map_or(MAX_FACTOR, |damage| damage.min(MAX_FACTOR))
+        .map_or(MAX_UTILITY, |damage| damage.min(MAX_UTILITY))
 }
 
 #[cfg(test)]

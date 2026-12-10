@@ -170,7 +170,7 @@ fn flee_is_worth_more_the_more_damaged_we_are() {
     let critical = flee_utility(&evaluate(&world, &snapshot(1, &enemy)));
 
     assert!(full < damaged && damaged < critical);
-    assert_eq!(critical, u32::midpoint(MAX_FACTOR, RISK_PER_ENEMY));
+    assert_eq!(critical, u32::midpoint(MAX_UTILITY, RISK_PER_ENEMY));
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn a_hull_strength_of_one_counts_as_fully_damaged_without_panicking() {
 
     assert_eq!(
         flee_utility(&evaluate(&world, &snapshot)),
-        u32::midpoint(MAX_FACTOR, RISK_PER_ENEMY)
+        u32::midpoint(MAX_UTILITY, RISK_PER_ENEMY)
     );
 }
 
@@ -353,7 +353,7 @@ fn repair_is_worth_more_the_closer_the_island() {
     let far = repair_utility(&candidates, FAR).expect("FAR repaired us");
 
     assert!(near > far);
-    assert_eq!(near, u32::midpoint(500, MAX_FACTOR - COST_PER_STEP));
+    assert_eq!(near, u32::midpoint(500, MAX_UTILITY - COST_PER_STEP));
 }
 
 #[test]
@@ -378,7 +378,7 @@ fn the_island_we_are_moored_at_costs_nothing() {
 
     let candidates = evaluate_repair_with(&world, &snapshot, &memory_repaired_by(&[NEAR]));
 
-    assert_eq!(repair_utility(&candidates, NEAR), Some(MAX_FACTOR));
+    assert_eq!(repair_utility(&candidates, NEAR), Some(MAX_UTILITY));
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn a_far_island_costs_at_most_the_whole_scale() {
 
     let candidates = evaluate_repair_with(&world, &far_away, &memory_repaired_by(&[FAR]));
 
-    assert_eq!(repair_utility(&candidates, FAR), Some(u32::midpoint(MAX_FACTOR, 0)));
+    assert_eq!(repair_utility(&candidates, FAR), Some(u32::midpoint(MAX_UTILITY, 0)));
 }
 
 #[test]
