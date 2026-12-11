@@ -1,7 +1,7 @@
 //! Coordinates the ship's round lifecycle and communication with the Admiralty.
 //!
 //! The agent owns its persistent subsystems and processes messages sequentially.
-//! A valid RoundOpen updates the subsystems before a submission is prepared.
+//! A valid `RoundOpen` updates the subsystems before a submission is prepared.
 //! trigger a second submission. Brain activation and official message types
 //! are still pending.
 
@@ -19,12 +19,12 @@ use crate::world::{
     TreasureEvent, adapt_round_open, adapt_round_result,
 };
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender};
-use geometry::{Cell, DefaultMap, Map, Terrain};
+use geometry::{DefaultMap, Map, Terrain};
 use log::Level::{Error, Info, Warn};
-use log::{Level, Log, debug};
+use log::{Level, Log};
 use logging::Dir::Recv;
 use logging::Source::Ship;
-use logging::{Dir, Fields, LogContext, Loggable, ShipRound, Source, error, info, trace, warn};
+use logging::{Dir, Fields, LogContext, Loggable, ShipRound, error, info, trace, warn};
 pub use messages::messages::info_types::Action;
 use messages::messages::info_types::Letter;
 use messages::messages::message_types::AdmiraltyToShip;
@@ -32,7 +32,6 @@ use messages::messages::message_types::ShipToAdmiralty;
 use shared::{IslandId, Round, ShipId};
 use std::fmt::Display;
 use std::time::{Duration, Instant};
-use views::Rejection;
 
 /// Local lifecycle state, independent of the Admiralty scheduling mode.
 #[derive(Debug, PartialEq, Eq)]
@@ -167,7 +166,7 @@ impl ShipAgent {
 
         outbox.truncate(MAX_LETTERS);
 
-        for elem in outbox.iter_mut() {
+        for elem in &mut outbox {
             elem.clues.truncate(MAX_CLUES_PER_LETTER);
 
             if let Some((index, _)) = elem.text.char_indices().nth(MAX_LETTER_CHARS) {
@@ -179,7 +178,7 @@ impl ShipAgent {
 
     /// Dispatches observations to the clue subsystem without consuming them.
     /// Inherited clues are provisionally treated as unverified. A Declared
-    /// event is treated as unsuccessful because this runs at the next RoundOpen.
+    /// event is treated as unsuccessful because this runs at the next `RoundOpen`.
     fn update_clues(clue_infos: &mut ClueInfos, observations: &[Observation]) {
         for elem in observations {
             match &elem.observation_event {
@@ -300,11 +299,9 @@ impl ShipAgent {
     }
 
     /// Records a submission after successful channel delivery, not acceptance.
-    /// Enters AwaitingResult and registers any applicable expectation.
+    /// Enters `AwaitingResult` and registers any applicable expectation.
     fn record_submission(&mut self, action: Action, game_snapshot: &GameSnapshot) -> bool {
-        if !self.can_submit_round(game_snapshot.round()) {
-            false
-        } else {
+        if self.can_submit_round(game_snapshot.round()) {
             self.state = AgentState::AwaitingResult;
             self.last_submitted_round = Some(game_snapshot.round());
             self.last_opened_round = Some(game_snapshot.round());
@@ -313,6 +310,8 @@ impl ShipAgent {
                 self.memory.record_expectation(expectation);
             }
             true
+        } else {
+            false
         }
     }
 
@@ -337,18 +336,17 @@ impl ShipAgent {
     }
 
     /// Buffers one round result and merges any pending rejection.
-    /// Knowledge is updated at the following RoundOpen.
-    fn handle_round_result(&mut self, round: Round, mut observations: Vec<Observation>) -> bool {
+    /// Knowledge is updated at the following `RoundOpen`.
+    fn handle_round_result(&mut self, round: Round, observations: Vec<Observation>) -> bool {
         if !self.can_accept_result(round) {
             return false;
         }
 
         for observation in &observations {
-            if let ObservationEvent::Island(IslandEvent::Moored { ship, island }) = &observation.observation_event {
-                if self.world.as_ref().is_some_and(|world| world.id() == *ship) {
+            if let ObservationEvent::Island(IslandEvent::Moored { ship, island }) = &observation.observation_event
+                && self.world.as_ref().is_some_and(|world| world.id() == *ship) {
                     self.known_mooring = Some(*island);
                 }
-            }
         }
 
         self.latest_observations = Some((round, observations));
@@ -401,7 +399,7 @@ impl ShipAgent {
     }
 
     /// Consumes the agent and runs its blocking message loop.
-    /// Stops on GameOver or channel disconnection. The send timeout uses
+    /// Stops on `GameOver` or channel disconnection. The send timeout uses
     /// the remaining round budget, including time spent preparing the action.
     pub fn run(mut self) {
         while self.state != AgentState::Terminated {
@@ -471,7 +469,7 @@ impl ShipAgent {
                     let log_context = Self::log_context(Some(round), Some(Dir::Send), self.id);
                     Self::log_info(log_context, Info, Fields::default(), format_args!("Action: {action:?}"));
                     outbox.iter().for_each(|o| {
-                        Self::log_info(log_context, Info, Fields::default(), format_args!("Letter: {o:?}"))
+                        Self::log_info(log_context, Info, Fields::default(), format_args!("Letter: {o:?}"));
                     });
 
                     let submission = ShipToAdmiralty::Submit {
@@ -534,11 +532,11 @@ impl ShipAgent {
                     }
 
                     inbox.iter().for_each(|l| {
-                        Self::log_info(log_context, Info, Fields::default(), format_args!("Delivered: {l:?}"))
+                        Self::log_info(log_context, Info, Fields::default(), format_args!("Delivered: {l:?}"));
                     });
 
                     events.iter().for_each(|e| {
-                        Self::log_info(log_context, Info, Fields::default(), format_args!("Event: {e:?}"))
+                        Self::log_info(log_context, Info, Fields::default(), format_args!("Event: {e:?}"));
                     });
 
                     if !self.can_accept_result(round) {
@@ -601,12 +599,11 @@ impl ShipAgent {
     }
 
     fn update_round_scope(&mut self, message: &AdmiraltyToShip<DefaultMap>) {
-        if let AdmiraltyToShip::RoundOpen { round, .. } = message {
-            if let Some(world) = self.world.as_ref() {
+        if let AdmiraltyToShip::RoundOpen { round, .. } = message
+            && let Some(world) = self.world.as_ref() {
                 self.ship_round = None;
                 self.ship_round = Some(ShipRound::enter(world.id(), *round));
             }
-        }
     }
 
     fn log_info(context: Option<LogContext>, level: Level, fields: Fields, what: impl Display) {
@@ -623,6 +620,5 @@ impl ShipAgent {
 }
 
 mod log_utils;
-pub(crate) use log_utils::ship_context;
 #[cfg(test)]
 mod tests;

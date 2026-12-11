@@ -1,7 +1,7 @@
 //! Persistent ship state and reconciliation of submitted actions
 //! with observed results.
 //!
-//! The ShipAgent owns this memory, which tracks:
+//! The `ShipAgent` owns this memory, which tracks:
 //! - Own hull history.
 //! - Submitted action history.
 //! - Strategic target.
@@ -325,17 +325,15 @@ impl ShipMemory {
                 ObservationEvent::System(SystemEvent::ActionRejected {
                     reason: Rejection::NoBerth | Rejection::IslandRefused,
                 }) => {
-                    if let Some(expectation) = self.pending_expectation {
-                        if expectation.round() == round {
-                            if let ExpectationKind::Moor { island_id } = expectation.kind() {
+                    if let Some(expectation) = self.pending_expectation
+                        && expectation.round() == round
+                            && let ExpectationKind::Moor { island_id } = expectation.kind() {
                                 let stats = self.island_stats.entry(island_id).or_default();
 
                                 if stats.last_moor_rejected.is_none_or(|old| round > old) {
                                     stats.last_moor_rejected = Some(round);
                                 }
                             }
-                        }
-                    }
                 }
                 ObservationEvent::Island(IslandEvent::RepairService { island, hull }) => {
                     let stats = self.island_stats.entry(*island).or_default();
@@ -390,11 +388,10 @@ impl ShipMemory {
                     }
                 }
 
-                ObservationEvent::Diplomacy(DiplomacyEvent::AllianceBroken { first, second }) => {
-                    if *first == my_id || *second == my_id {
+                ObservationEvent::Diplomacy(DiplomacyEvent::AllianceBroken { first, second })
+                    if (*first == my_id || *second == my_id) => {
                         state.break_alliance();
                     }
-                }
 
                 _ => {}
             }
@@ -468,7 +465,6 @@ impl ShipMemory {
                         && destination == snapshot.me().position()
                     {
                         self.clear_expectation();
-                        return;
                     }
                 }
                 ExpectationKind::Moor { island_id } => {
@@ -476,83 +472,67 @@ impl ShipMemory {
                         && snapshot.me().moored_at() == Some(island_id)
                     {
                         self.clear_expectation();
-                        return;
                     }
                 }
                 // Miss, hit and kill all confirm that the shot was processed.
                 ExpectationKind::Bombard { ship_id } => {
                     for elem in observations {
-                        if let ObservationEvent::Combat(combat_event) = &elem.observation_event {
-                            if let CombatEvent::ShotResult { target, .. } = combat_event {
-                                if *target == ship_id && elem.round == expectation.round {
+                        if let ObservationEvent::Combat(combat_event) = &elem.observation_event
+                            && let CombatEvent::ShotResult { target, .. } = combat_event
+                                && *target == ship_id && elem.round == expectation.round {
                                     self.clear_expectation();
                                     return;
                                 }
-                            }
-                        }
                     }
                 }
                 // Any matching island response resolves this request, including waiting.
                 ExpectationKind::AskClue { island_id } => {
                     for elem in observations {
-                        if let ObservationEvent::Island(island_event) = &elem.observation_event {
-                            if let IslandEvent::ClueReceived { island, .. }
+                        if let ObservationEvent::Island(island_event) = &elem.observation_event
+                            && let IslandEvent::ClueReceived { island, .. }
                             | IslandEvent::ClueRefused { island }
                             | IslandEvent::WaitingForClue { island, .. }
                             | IslandEvent::IslandOffersNothingMore { island } = island_event
-                            {
-                                if *island == island_id && elem.round == expectation.round {
+                                && *island == island_id && elem.round == expectation.round {
                                     self.clear_expectation();
                                     return;
                                 }
-                            }
-                        }
                     }
                 }
                 ExpectationKind::AcceptAlliance { ship_id } => {
-                    if expectation.round().checked_add(1) == Some(snapshot.round()) {
-                        if snapshot.me().ally() == Some(ship_id) {
+                    if expectation.round().checked_add(1) == Some(snapshot.round())
+                        && snapshot.me().ally() == Some(ship_id) {
                             self.clear_expectation();
-                            return;
                         }
-                    }
                 }
                 ExpectationKind::BreakAlliance { ship_id } => {
-                    if expectation.round().checked_add(1) == Some(snapshot.round()) {
-                        if snapshot.me().ally() != Some(ship_id) {
+                    if expectation.round().checked_add(1) == Some(snapshot.round())
+                        && snapshot.me().ally() != Some(ship_id) {
                             self.clear_expectation();
-                            return;
                         }
-                    }
                 }
                 ExpectationKind::ProposeAlliance { ship_id } => {
                     for elem in observations {
-                        if elem.round == expectation.round() {
-                            if let ObservationEvent::Diplomacy(DiplomacyEvent::AllianceProposed { from, to }) =
+                        if elem.round == expectation.round()
+                            && let ObservationEvent::Diplomacy(DiplomacyEvent::AllianceProposed { from, to }) =
                                 &elem.observation_event
-                            {
-                                if *from == my_id && *to == ship_id {
+                                && *from == my_id && *to == ship_id {
                                     self.clear_expectation();
                                     return;
                                 }
-                            }
-                        }
                     }
                 }
                 ExpectationKind::Declare { cell } => {
                     for elem in observations {
-                        if elem.round == expectation.round() {
-                            if let ObservationEvent::Treasure(TreasureEvent::Declared {
+                        if elem.round == expectation.round()
+                            && let ObservationEvent::Treasure(TreasureEvent::Declared {
                                 declaring_ship,
                                 declared_cell,
                             }) = &elem.observation_event
-                            {
-                                if *declaring_ship == my_id && *declared_cell == cell {
+                                && *declaring_ship == my_id && *declared_cell == cell {
                                     self.clear_expectation();
                                     return;
                                 }
-                            }
-                        }
                     }
                 }
             }
@@ -562,24 +542,22 @@ impl ShipMemory {
     /// Discards an unresolved expectation after the immediately following round.
     /// Expiration means the outcome is unknown, not necessarily that the action failed.
     fn expire_expectation(&mut self, current_round: Round) {
-        if let Some(expectation) = self.pending_expectation() {
-            if current_round.saturating_sub(expectation.round()) > 1 {
+        if let Some(expectation) = self.pending_expectation()
+            && current_round.saturating_sub(expectation.round()) > 1 {
                 self.clear_expectation();
             }
-        }
     }
 
     /// Clears the target only on observed evidence of its sinking.
     /// Loss of visibility alone does not invalidate a target.
     fn cleanup_target(&mut self, observations: &[Observation]) {
-        if let Some(target) = self.target {
-            if observations
+        if let Some(target) = self.target
+            && observations
                 .iter()
                 .any(|obs| sunk_ship_from_observation(obs) == Some(target))
             {
                 self.target = None;
             }
-        }
     }
 
     /// Returns a compact log summary without printing or dumping the full hull history.

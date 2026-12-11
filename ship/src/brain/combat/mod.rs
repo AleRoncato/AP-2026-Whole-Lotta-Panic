@@ -22,7 +22,7 @@ use crate::brain::{DecisionContext, DecisionModule, StateEvaluation};
 use crate::memory::Observed;
 use crate::routing::{NavGoal, RouteStep, SearchParams, plan_route};
 use geometry::Terrain::Island;
-use geometry::{Cell, Map, Terrain};
+use geometry::{Cell, Map};
 use shared::ShipId;
 
 /// Combat-related features of a visible ship.
@@ -67,7 +67,7 @@ impl DecisionModule for CombatModule {
     fn evaluate(ctx: &DecisionContext<'_>, current: State, candidates: &mut Vec<StateEvaluation>) {
         let bombard_range = ctx.world.params().bombard_range;
         let my_position = ctx.snapshot.me().position();
-        let mut partial_candidates: Vec<StateEvaluation> = Vec::new();
+        let _partial_candidates: Vec<StateEvaluation> = Vec::new();
 
         let threats = ctx
             .snapshot
@@ -157,7 +157,7 @@ impl DecisionModule for CombatModule {
                 };
 
                 let target_position = ship.position();
-                let occupied: Vec<Cell> = ctx.snapshot.visible_ships().iter().map(|s| s.position()).collect();
+                let occupied: Vec<Cell> = ctx.snapshot.visible_ships().iter().map(super::super::world::SeenShip::position).collect();
                 let distance = myposition.distance(target_position);
                 let gap = distance.saturating_sub(bombard_range);
                 let approach_range = bombard_range + gap / 2;

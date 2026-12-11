@@ -3,7 +3,7 @@ use logging::{Dir, LogContext, Loggable, Source};
 use messages::harness_prelude::AdmiraltyToShip::{GameOver, RoundOpen, RoundResult, Welcome};
 use messages::harness_prelude::{AdmiraltyToShip, ShipToAdmiralty};
 use shared::{Round, ShipId};
-use std::fmt::{Debug, Formatter};
+use std::fmt::Debug;
 
 #[derive(Debug)]
 pub(crate) struct LogMessageWrapper<'a, T: Debug> {

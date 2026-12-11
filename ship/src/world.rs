@@ -6,11 +6,10 @@
 // with memory, brain and protocol adapters.
 #![expect(dead_code)]
 
-use crate::memory::Observed;
 use crate::routing::island_footprints;
 use clue::Clue;
 use geometry::{Cell, DefaultMap, Direction, Map, Terrain, visible};
-use islandtrait::island::{HistoryResponse, IslandResponse, RepairHullResponse};
+use islandtrait::island::IslandResponse;
 use messages::messages::info_types::Delivered;
 use shared::{IslandId, Params, Round, Seed, ShipId};
 use std::collections::HashMap;
@@ -139,11 +138,10 @@ fn collect_visible_islands(world: &StaticWorld, position: Cell, ally_position: O
 
     for origin in std::iter::once(position).chain(ally_position) {
         for cell in origin.disc(range) {
-            if let Some(Terrain::Island(id)) = world.map().terrain(cell) {
-                if visible(world.map(), origin, cell, range) {
+            if let Some(Terrain::Island(id)) = world.map().terrain(cell)
+                && visible(world.map(), origin, cell, range) {
                     islands.insert(id);
                 }
-            }
         }
     }
 
