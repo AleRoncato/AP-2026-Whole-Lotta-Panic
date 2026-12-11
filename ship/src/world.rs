@@ -139,9 +139,10 @@ fn collect_visible_islands(world: &StaticWorld, position: Cell, ally_position: O
     for origin in std::iter::once(position).chain(ally_position) {
         for cell in origin.disc(range) {
             if let Some(Terrain::Island(id)) = world.map().terrain(cell)
-                && visible(world.map(), origin, cell, range) {
-                    islands.insert(id);
-                }
+                && visible(world.map(), origin, cell, range)
+            {
+                islands.insert(id);
+            }
         }
     }
 

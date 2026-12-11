@@ -18,18 +18,19 @@ use crate::world::{
     CombatEvent, CommunicationEvent, GameSnapshot, IslandEvent, Observation, ObservationEvent, StaticWorld,
     TreasureEvent, adapt_round_open, adapt_round_result,
 };
-use crossbeam_channel::{Receiver, SendTimeoutError, Sender};
 use geometry::{DefaultMap, Map, Terrain};
-use log::Level::{Error, Info, Warn};
-use log::{Level, Log};
+use log::Level;
+use log::Level::{Info, Warn};
 use logging::Dir::Recv;
 use logging::Source::Ship;
 use logging::{Dir, Fields, LogContext, Loggable, ShipRound, error, info, trace, warn};
+use messages::harness_prelude::{CommsOutcome, ShipChannelManager, ShipMessageManager};
 pub use messages::messages::info_types::Action;
 use messages::messages::info_types::Letter;
 use messages::messages::message_types::AdmiraltyToShip;
 use messages::messages::message_types::ShipToAdmiralty;
 use shared::{IslandId, Round, ShipId};
+use shiptrait::ship_trait::ShipTrait;
 use std::fmt::Display;
 use std::time::{Duration, Instant};
 
@@ -60,10 +61,19 @@ pub struct ShipAgent {
     known_mooring: Option<IslandId>,
     last_submitted_round: Option<Round>,
     latest_observations: Option<(Round, Vec<Observation>)>,
-    receiver: Receiver<AdmiraltyToShip<DefaultMap>>,
-    sender: Sender<ShipToAdmiralty>,
+    channels: ShipChannelManager<DefaultMap>,
     last_opened_round: Option<Round>,
     ship_round: Option<ShipRound>,
+}
+
+impl ShipTrait<DefaultMap> for ShipAgent {
+    fn new(channels: ShipChannelManager<DefaultMap>) -> Self {
+        ShipAgent::new(channels)
+    }
+
+    fn run(&mut self) {
+        ShipAgent::run(self);
+    }
 }
 
 const MAX_LETTERS: usize = 3;
@@ -74,7 +84,7 @@ impl ShipAgent {
     /// Creates an uninitialized agent owning its channel endpoints.
     /// World-dependent subsystems are initialized only after Welcome.
     #[must_use]
-    pub(crate) fn new(receiver: Receiver<AdmiraltyToShip<DefaultMap>>, sender: Sender<ShipToAdmiralty>) -> Self {
+    fn new(channels: ShipChannelManager<DefaultMap>) -> Self {
         Self {
             id: None,
             world: None,
@@ -86,8 +96,7 @@ impl ShipAgent {
             known_mooring: None,
             last_submitted_round: None,
             latest_observations: None,
-            sender,
-            receiver,
+            channels,
             last_opened_round: None,
             ship_round: None,
         }
@@ -344,9 +353,10 @@ impl ShipAgent {
 
         for observation in &observations {
             if let ObservationEvent::Island(IslandEvent::Moored { ship, island }) = &observation.observation_event
-                && self.world.as_ref().is_some_and(|world| world.id() == *ship) {
-                    self.known_mooring = Some(*island);
-                }
+                && self.world.as_ref().is_some_and(|world| world.id() == *ship)
+            {
+                self.known_mooring = Some(*island);
+            }
         }
 
         self.latest_observations = Some((round, observations));
@@ -401,17 +411,15 @@ impl ShipAgent {
     /// Consumes the agent and runs its blocking message loop.
     /// Stops on `GameOver` or channel disconnection. The send timeout uses
     /// the remaining round budget, including time spent preparing the action.
-    pub fn run(mut self) {
+    pub fn run(&mut self) {
         while self.state != AgentState::Terminated {
-            let message = match self.receiver.recv() {
-                Ok(msg) => msg,
-                Err(err) => {
-                    let context = Self::log_context(self.last_opened_round, Some(Recv), self.id);
-                    Self::log_info(context, Error, Fields::default(), err);
-
+            let message = match self.channels.receive_from_admiralty() {
+                CommsOutcome::Success(Some(msg)) => msg,
+                CommsOutcome::NonExistent => {
                     self.terminate();
                     break;
                 }
+                _ => continue,
             };
 
             self.update_round_scope(&message);
@@ -497,24 +505,14 @@ impl ShipAgent {
                         wrapper.log(ctx);
                     }
 
-                    match self.sender.send_timeout(submission, remaining) {
-                        Ok(()) => {
-                            Self::log_info(
-                                log_context,
-                                Info,
-                                Fields::default(),
-                                format_args!("Submission status: OK"),
-                            );
+                    match self.channels.send_to_admiralty(submission) {
+                        CommsOutcome::Success(_) => {
                             self.record_submission(action, &snapshot);
                         }
-
-                        Err(SendTimeoutError::Disconnected(_)) => {
-                            Self::log_info(log_context, Error, Fields::default(), "Submission status: Disconnected");
+                        CommsOutcome::NonExistent => {
                             self.terminate();
                         }
-
-                        Err(SendTimeoutError::Timeout(_)) => {
-                            Self::log_info(log_context, Warn, Fields::default(), "Submission status: Timeout");
+                        CommsOutcome::Full | CommsOutcome::TimeOut => {
                             self.record_missed_submission(round);
                         }
                     }
@@ -600,10 +598,11 @@ impl ShipAgent {
 
     fn update_round_scope(&mut self, message: &AdmiraltyToShip<DefaultMap>) {
         if let AdmiraltyToShip::RoundOpen { round, .. } = message
-            && let Some(world) = self.world.as_ref() {
-                self.ship_round = None;
-                self.ship_round = Some(ShipRound::enter(world.id(), *round));
-            }
+            && let Some(world) = self.world.as_ref()
+        {
+            self.ship_round = None;
+            self.ship_round = Some(ShipRound::enter(world.id(), *round));
+        }
     }
 
     fn log_info(context: Option<LogContext>, level: Level, fields: Fields, what: impl Display) {

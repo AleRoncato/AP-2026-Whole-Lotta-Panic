@@ -28,10 +28,14 @@
 
 use crate::agent::{Action, ShipAgent};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
-use geometry::{Cell, DefaultMap, Direction, Map, Terrain};
+use geometry::{Cell, DefaultMap, Map, Terrain};
+use messages::harness_prelude::{
+    ChannelGenerationInterface, ChannelGenerator, CommsOutcome, ShipChannelManager, ShipMessageManager,
+};
 use messages::messages::info_types::EndReason;
 use messages::messages::message_types::{AdmiraltyToShip, ShipToAdmiralty};
 use shared::{Params, Round, ShipId, TurnToken};
+use shiptrait::ship_trait::ShipTrait;
 use std::collections::{BTreeMap, BTreeSet};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -55,6 +59,26 @@ fn welcome() -> ShipMessage {
 #[derive(Debug)]
 struct TestShipPositions {
     positions: BTreeMap<ShipId, Option<Cell>>,
+}
+
+fn test_channels(
+    capacity: usize,
+) -> (
+    ShipChannelManager<DefaultMap>,
+    Sender<ShipMessage>,
+    Receiver<ShipToAdmiralty>,
+) {
+    let id = ShipId(1);
+
+    let mut generator = ChannelGenerator::<DefaultMap>::generate_channels(std::iter::once(id), capacity);
+
+    let channels = ShipChannelManager::new(&mut generator, id);
+
+    let mut endpoints = generator.get_admiralty_endpoints();
+
+    let endpoint = endpoints.ships.remove(&id).expect("Admiralty endpoint must exist");
+
+    (channels, endpoint.tx, endpoint.rx)
 }
 
 impl KeyedSource for TestShipPositions {
@@ -94,10 +118,15 @@ fn view() -> ShipView {
 }
 
 fn start_agent() -> (Sender<ShipMessage>, Receiver<ShipToAdmiralty>, JoinHandle<()>) {
-    let (to_ship, ship_rx) = bounded(4);
-    let (ship_tx, from_ship) = bounded(4);
-    let handle = thread::spawn(move || ShipAgent::new(ship_rx, ship_tx).run());
-    (to_ship, from_ship, handle)
+    let (channels, tx, rx) = test_channels(4);
+
+    let handle = thread::spawn(move || {
+        let mut agent = <ShipAgent as ShipTrait<DefaultMap>>::new(channels);
+
+        <ShipAgent as ShipTrait<DefaultMap>>::run(&mut agent);
+    });
+
+    (tx, rx, handle)
 }
 
 fn open_round(tx: &Sender<ShipMessage>, round: Round, deadline_ms: u32) {
@@ -222,56 +251,70 @@ fn agent_terminates_when_inbound_channel_disconnects() {
 
 #[test]
 fn agent_terminates_when_outbound_channel_disconnects() {
-    let (to_ship, ship_rx) = bounded(4);
-    let (ship_tx, from_ship) = bounded(4);
+    let (channels, to_ship, from_ship) = test_channels(4);
+
+    // Disconnect only the outbound channel.
     drop(from_ship);
+
     let (done_tx, done_rx) = bounded(1);
+
     let handle = thread::spawn(move || {
-        ShipAgent::new(ship_rx, ship_tx).run();
+        let mut agent = <ShipAgent as ShipTrait<DefaultMap>>::new(channels);
+
+        <ShipAgent as ShipTrait<DefaultMap>>::run(&mut agent);
+
         done_tx.send(()).expect("test completion receiver");
     });
+
     to_ship
         .send_timeout(welcome(), WAIT)
         .expect("agent must receive Welcome");
+
     open_round(&to_ship, 1, ROUND_BUDGET_MS);
-    // Keep the inbound channel alive so only the failed send causes shutdown.
+
+    // Keep the inbound channel alive so only the failed send
+    // causes shutdown.
     done_rx.recv_timeout(WAIT).expect("agent must stop after failed send");
+
     handle.join().expect("agent thread must not panic");
 }
 
 #[test]
-fn agent_recovers_after_full_channel_timeout() {
-    // Rendezvous channel for synchronization.
-    let (to_ship, ship_rx) = bounded(0);
-
-    // Outbound channel with only one available slot.
-    let (ship_tx, from_ship) = bounded(1);
+fn agent_recovers_after_full_channel() {
+    let (channels, to_ship, from_ship) = test_channels(1);
 
     // Fill the outbound channel before starting the agent.
-    ship_tx
-        .send(ShipToAdmiralty::Submit {
+    assert!(matches!(
+        channels.send_to_admiralty(ShipToAdmiralty::Submit {
             round: 0,
             token: TurnToken::new(0),
             action: Action::Hold,
             outbox: Vec::new(),
-        })
-        .expect("fill outbound channel");
+        }),
+        CommsOutcome::Success(None)
+    ));
 
-    let handle = thread::spawn(|| ShipAgent::new(ship_rx, ship_tx).run());
+    let handle = thread::spawn(move || {
+        let mut agent = <ShipAgent as ShipTrait<DefaultMap>>::new(channels);
+
+        <ShipAgent as ShipTrait<DefaultMap>>::run(&mut agent);
+    });
 
     to_ship.send_timeout(welcome(), WAIT).unwrap();
 
     // Round 1: the outbound channel is full.
-    open_round(&to_ship, 1, 500);
+    open_round(&to_ship, 1, ROUND_BUDGET_MS);
 
-    // With bounded(0), this synchronizes with the agent
-    // after its submission attempt.
     finish_round(&to_ship, 1);
+
+    // Synchronize with the agent before freeing the outbound
+    // channel. The inbound channel has capacity one.
+    open_round(&to_ship, 1, ROUND_BUDGET_MS);
 
     // Remove the initial placeholder.
     expect_hold(&from_ship, 0);
 
-    // Round 2: the channel is available again.
+    // Round 2: the outbound channel is available again.
     open_round(&to_ship, 2, ROUND_BUDGET_MS);
 
     expect_hold(&from_ship, 2);

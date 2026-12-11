@@ -157,7 +157,12 @@ impl DecisionModule for CombatModule {
                 };
 
                 let target_position = ship.position();
-                let occupied: Vec<Cell> = ctx.snapshot.visible_ships().iter().map(super::super::world::SeenShip::position).collect();
+                let occupied: Vec<Cell> = ctx
+                    .snapshot
+                    .visible_ships()
+                    .iter()
+                    .map(super::super::world::SeenShip::position)
+                    .collect();
                 let distance = myposition.distance(target_position);
                 let gap = distance.saturating_sub(bombard_range);
                 let approach_range = bombard_range + gap / 2;
