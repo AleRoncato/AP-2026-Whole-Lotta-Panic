@@ -2,11 +2,10 @@ use super::*;
 use crate::world::test_support::SnapshotBuilder;
 use crate::world::{DiplomacyEvent, SystemEvent};
 use clue::Clue;
-use crossbeam_channel::bounded;
-use geometry::{DefaultMap, Map, Terrain};
+use geometry::{Cell, DefaultMap, Map, Terrain};
+use messages::harness_prelude::{ChannelGenerationInterface, ChannelGenerator};
 use shared::Params;
 use views::Rejection;
-
 const ME: ShipId = ShipId(1);
 const OTHER: ShipId = ShipId(2);
 const ISLAND: IslandId = IslandId(1);
@@ -19,11 +18,11 @@ fn test_world() -> StaticWorld {
 }
 
 fn new_agent() -> ShipAgent {
-    // These tests call the FSM directly; no channel I/O is required.
-    let (_, receiver) = bounded::<AdmiraltyToShip<DefaultMap>>(4);
-    let (sender, _) = bounded::<ShipToAdmiralty>(4);
+    let mut generator = ChannelGenerator::<DefaultMap>::generate_channels(std::iter::once(ME), 4);
 
-    ShipAgent::new(receiver, sender)
+    let channels = ShipChannelManager::new(&mut generator, ME);
+
+    ShipAgent::new(channels)
 }
 
 fn assert_hold_plan(plan: Option<RoundPlan>) {
