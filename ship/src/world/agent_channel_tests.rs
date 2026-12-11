@@ -96,8 +96,7 @@ fn view() -> ShipView {
 fn start_agent() -> (Sender<ShipMessage>, Receiver<ShipToAdmiralty>, JoinHandle<()>) {
     let (to_ship, ship_rx) = bounded(4);
     let (ship_tx, from_ship) = bounded(4);
-    let agent = ShipAgent::new(ship_rx, ship_tx);
-    let handle = thread::spawn(move || agent.run());
+    let handle = thread::spawn(move || ShipAgent::new(ship_rx, ship_tx).run());
     (to_ship, from_ship, handle)
 }
 
@@ -227,9 +226,8 @@ fn agent_terminates_when_outbound_channel_disconnects() {
     let (ship_tx, from_ship) = bounded(4);
     drop(from_ship);
     let (done_tx, done_rx) = bounded(1);
-    let agent = ShipAgent::new(ship_rx, ship_tx);
     let handle = thread::spawn(move || {
-        agent.run();
+        ShipAgent::new(ship_rx, ship_tx).run();
         done_tx.send(()).expect("test completion receiver");
     });
     to_ship
@@ -259,8 +257,7 @@ fn agent_recovers_after_full_channel_timeout() {
         })
         .expect("fill outbound channel");
 
-    let agent = ShipAgent::new(ship_rx, ship_tx);
-    let handle = thread::spawn(move || agent.run());
+    let handle = thread::spawn(|| ShipAgent::new(ship_rx, ship_tx).run());
 
     to_ship.send_timeout(welcome(), WAIT).unwrap();
 

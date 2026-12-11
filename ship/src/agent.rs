@@ -5,6 +5,7 @@
 //! trigger a second submission. Brain activation and official message types
 //! are still pending.
 
+use crate::agent::log_utils::LogMessageWrapper;
 use crate::brain::{Brain, DecisionContext};
 use crate::clues::ClueInfos;
 use crate::clues::DeclareDecision;
@@ -18,7 +19,9 @@ use crate::world::{
     TreasureEvent, adapt_round_open, adapt_round_result,
 };
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender};
-use geometry::{Cell, Map, Terrain};
+use geometry::{Cell, DefaultMap, Map, Terrain};
+use log::Level::{Error, Info, Warn};
+use log::{Level, Log, debug};
 use logging::Dir::Recv;
 use logging::Source::Ship;
 use logging::{Dir, Fields, LogContext, Loggable, ShipRound, Source, error, info, trace, warn};
@@ -27,6 +30,7 @@ use messages::messages::info_types::Letter;
 use messages::messages::message_types::AdmiraltyToShip;
 use messages::messages::message_types::ShipToAdmiralty;
 use shared::{IslandId, Round, ShipId};
+use std::fmt::Display;
 use std::time::{Duration, Instant};
 use views::Rejection;
 
@@ -47,6 +51,7 @@ pub struct RoundPlan {
 
 /// Coordinates the Ship subsystems.
 pub struct ShipAgent {
+    id: Option<ShipId>,
     world: Option<StaticWorld>,
     memory: ShipMemory,
     brain: Brain,
@@ -72,6 +77,7 @@ impl ShipAgent {
     #[must_use]
     pub(crate) fn new(receiver: Receiver<AdmiraltyToShip<DefaultMap>>, sender: Sender<ShipToAdmiralty>) -> Self {
         Self {
+            id: None,
             world: None,
             memory: ShipMemory::new(),
             brain: Brain::default(),
@@ -145,6 +151,7 @@ impl ShipAgent {
     /// Returns false if the agent is no longer awaiting initialization.
     pub(crate) fn initialize_world(&mut self, world: StaticWorld) -> bool {
         if self.state == AgentState::AwaitingWelcome {
+            self.id = Some(world.id());
             self.opponents.initialize_roster(&world);
             self.clues = Some(ClueInfos::new(world.map().clone()));
             self.world = Some(world);
@@ -401,8 +408,8 @@ impl ShipAgent {
             let message = match self.receiver.recv() {
                 Ok(msg) => msg,
                 Err(err) => {
-                    let context = self.log_context(self.last_opened_round, Some(Recv));
-                    error(context, Fields::default(), err);
+                    let context = Self::log_context(self.last_opened_round, Some(Recv), self.id);
+                    Self::log_info(context, Error, Fields::default(), err);
 
                     self.terminate();
                     break;
@@ -422,7 +429,6 @@ impl ShipAgent {
                     weather_seed,
                 } => {
                     let world = StaticWorld::new(ship, roster, params, map, weather_seed);
-
                     self.initialize_world(world);
                 }
 
@@ -462,6 +468,12 @@ impl ShipAgent {
                         continue;
                     };
 
+                    let log_context = Self::log_context(Some(round), Some(Dir::Send), self.id);
+                    Self::log_info(log_context, Info, Fields::default(), format_args!("Action: {action:?}"));
+                    outbox.iter().for_each(|o| {
+                        Self::log_info(log_context, Info, Fields::default(), format_args!("Letter: {o:?}"))
+                    });
+
                     let submission = ShipToAdmiralty::Submit {
                         round,
                         token,
@@ -472,25 +484,39 @@ impl ShipAgent {
                     let remaining = budget.saturating_sub(started_at.elapsed());
 
                     if remaining.is_zero() {
-                        warn(
-                            self.log_context(Some(round), None),
+                        Self::log_info(
+                            Self::log_context(Some(round), None, self.id),
+                            Warn,
                             Fields::default(),
                             "Violated round deadline",
                         );
                         self.record_missed_submission(round);
                         continue;
                     }
+                    let wrapper = LogMessageWrapper { message: &submission };
+
+                    if let Some(ctx) = log_context {
+                        wrapper.log(ctx);
+                    }
 
                     match self.sender.send_timeout(submission, remaining) {
                         Ok(()) => {
+                            Self::log_info(
+                                log_context,
+                                Info,
+                                Fields::default(),
+                                format_args!("Submission status: OK"),
+                            );
                             self.record_submission(action, &snapshot);
                         }
 
                         Err(SendTimeoutError::Disconnected(_)) => {
+                            Self::log_info(log_context, Error, Fields::default(), "Submission status: Disconnected");
                             self.terminate();
                         }
 
                         Err(SendTimeoutError::Timeout(_)) => {
+                            Self::log_info(log_context, Warn, Fields::default(), "Submission status: Timeout");
                             self.record_missed_submission(round);
                         }
                     }
@@ -502,6 +528,19 @@ impl ShipAgent {
                     inbox,
                     rejected,
                 } => {
+                    let log_context = Self::log_context(Some(round), Some(Recv), self.id);
+                    if let Some(rej) = &rejected {
+                        Self::log_info(log_context, Warn, Fields::default(), format_args!("Rejection: {rej:?}"));
+                    }
+
+                    inbox.iter().for_each(|l| {
+                        Self::log_info(log_context, Info, Fields::default(), format_args!("Delivered: {l:?}"))
+                    });
+
+                    events.iter().for_each(|e| {
+                        Self::log_info(log_context, Info, Fields::default(), format_args!("Event: {e:?}"))
+                    });
+
                     if !self.can_accept_result(round) {
                         continue;
                     }
@@ -522,45 +561,46 @@ impl ShipAgent {
         }
     }
 
-    fn log_context(&self, round: Option<Round>, dir: Option<Dir>) -> LogContext {
-        let id = self.world.as_ref().unwrap().id();
-        LogContext {
-            ship: Some(id),
+    fn log_context(round: Option<Round>, dir: Option<Dir>, id: Option<ShipId>) -> Option<LogContext> {
+        let ship = id?;
+
+        Some(LogContext {
+            ship: Some(ship),
             dir,
             round,
-            ..LogContext::new(Ship(id))
-        }
+            ..LogContext::new(Ship(ship))
+        })
     }
 
-    fn log_adm_to_ship(&self, message: &AdmiraltyToShip) {
+    fn log_adm_to_ship(&self, message: &AdmiraltyToShip<DefaultMap>) {
+        let mut id = self.id;
         let round = match message {
-            AdmiraltyToShip::Welcome(_) => None,
+            AdmiraltyToShip::Welcome { ship, .. } => {
+                id = Some(*ship);
+                None
+            }
 
             AdmiraltyToShip::RoundOpen { round, .. }
             | AdmiraltyToShip::RoundResult { round, .. }
-            | AdmiraltyToShip::Rejected { round, .. }
             | AdmiraltyToShip::GameOver { round, .. } => Some(*round),
         };
 
-        let context = self.log_context(round, Some(Recv));
+        if let Some(context) = Self::log_context(round, Some(Recv), id) {
+            info(context, Fields::default(), "AdmiraltyToShip Received");
+            let wrapper = LogMessageWrapper { message };
+            wrapper.log(context);
 
-        info(context, Fields::default(), "AdmiraltyToShip Received");
-        message.log(context);
-
-        if let AdmiraltyToShip::GameOver { reason, outcome, .. } = message {
-            info(
-                context,
-                Fields::default(),
-                format_args!("Game over: {reason:?}; Outcome: {outcome:?}"),
-            );
-        }
-
-        if let AdmiraltyToShip::Rejected { reason, .. } = message {
-            info(context, Fields::default(), format_args!("Rejection: {reason:?}"));
+            if let AdmiraltyToShip::GameOver { reason, outcome, .. } = message {
+                info(
+                    context,
+                    Fields::default(),
+                    format_args!("Game over: {reason:?}; Outcome: {outcome:?}"),
+                );
+            }
         }
     }
 
-    fn update_round_scope(&mut self, message: &AdmiraltyToShip) {
+    fn update_round_scope(&mut self, message: &AdmiraltyToShip<DefaultMap>) {
         if let AdmiraltyToShip::RoundOpen { round, .. } = message {
             if let Some(world) = self.world.as_ref() {
                 self.ship_round = None;
@@ -568,7 +608,21 @@ impl ShipAgent {
             }
         }
     }
+
+    fn log_info(context: Option<LogContext>, level: Level, fields: Fields, what: impl Display) {
+        if let Some(ctx) = context {
+            match level {
+                Level::Error => error(ctx, fields, what),
+                Level::Warn => warn(ctx, fields, what),
+                Level::Info => info(ctx, fields, what),
+                Level::Debug => {}
+                Level::Trace => trace(ctx, fields, what),
+            }
+        }
+    }
 }
 
+mod log_utils;
+pub(crate) use log_utils::ship_context;
 #[cfg(test)]
 mod tests;
