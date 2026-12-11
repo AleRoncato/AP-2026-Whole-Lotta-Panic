@@ -63,7 +63,6 @@ pub struct ShipAgent {
     latest_observations: Option<(Round, Vec<Observation>)>,
     channels: ShipChannelManager<DefaultMap>,
     last_opened_round: Option<Round>,
-    ship_round: Option<ShipRound>,
 }
 
 impl ShipTrait<DefaultMap> for ShipAgent {
@@ -98,7 +97,6 @@ impl ShipAgent {
             latest_observations: None,
             channels,
             last_opened_round: None,
-            ship_round: None,
         }
     }
 
@@ -412,6 +410,7 @@ impl ShipAgent {
     /// Stops on `GameOver` or channel disconnection. The send timeout uses
     /// the remaining round budget, including time spent preparing the action.
     pub fn run(&mut self) {
+        let mut shipround = None;
         while self.state != AgentState::Terminated {
             let message = match self.channels.receive_from_admiralty() {
                 CommsOutcome::Success(Some(msg)) => msg,
@@ -422,7 +421,7 @@ impl ShipAgent {
                 _ => continue,
             };
 
-            self.update_round_scope(&message);
+            self.update_round_scope(&mut shipround, &message);
 
             self.log_adm_to_ship(&message);
 
@@ -596,12 +595,12 @@ impl ShipAgent {
         }
     }
 
-    fn update_round_scope(&mut self, message: &AdmiraltyToShip<DefaultMap>) {
+    fn update_round_scope(&self, mut ship_round: &mut Option<ShipRound>, message: &AdmiraltyToShip<DefaultMap>) {
         if let AdmiraltyToShip::RoundOpen { round, .. } = message
             && let Some(world) = self.world.as_ref()
         {
-            self.ship_round = None;
-            self.ship_round = Some(ShipRound::enter(world.id(), *round));
+            *ship_round = None;
+            *ship_round = Some(ShipRound::enter(world.id(), *round));
         }
     }
 
