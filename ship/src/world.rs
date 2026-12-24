@@ -2,7 +2,6 @@
 //!
 //! Protocol messages will be converted into these types once their APIs are available.
 
-// TODO: Remove this attribute once the world model is integrated
 // with memory, brain and protocol adapters.
 #![expect(dead_code)]
 
