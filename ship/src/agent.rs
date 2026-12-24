@@ -420,6 +420,7 @@ impl ShipAgent {
                 }
                 _ => continue,
             };
+            let started_at = Instant::now();
 
             self.update_round_scope(&mut shipround, &message);
 
@@ -443,8 +444,6 @@ impl ShipAgent {
                     view,
                     token,
                 } => {
-                    let started_at = Instant::now();
-
                     let budget = Duration::from_millis(u64::from(deadline_ms));
 
                     // Provisional 5 ms margin for submission,
@@ -488,6 +487,12 @@ impl ShipAgent {
 
                     let remaining = budget.saturating_sub(started_at.elapsed());
 
+                    let wrapper = LogMessageWrapper { message: &submission };
+
+                    if let Some(ctx) = log_context {
+                        wrapper.log(ctx);
+                    }
+
                     if remaining.is_zero() {
                         Self::log_info(
                             Self::log_context(Some(round), None, self.id),
@@ -497,11 +502,6 @@ impl ShipAgent {
                         );
                         self.record_missed_submission(round);
                         continue;
-                    }
-                    let wrapper = LogMessageWrapper { message: &submission };
-
-                    if let Some(ctx) = log_context {
-                        wrapper.log(ctx);
                     }
 
                     match self.channels.send_to_admiralty(submission) {

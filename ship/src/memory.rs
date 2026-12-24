@@ -8,16 +8,6 @@
 //! - Pending action expectations.
 //! - Alliance state and known proposals.
 #![expect(dead_code)]
-// TODO: Complete integration once the remaining modules are available.
-//
-// Common Code:
-// - Verify that all Action variants are covered.
-//
-// Protocol adapter:
-// - Verify event availability and round numbering.
-// - Validate expectation expiration rules.
-// - Distinguish confirmed, rejected and unconfirmed action outcomes.
-//
 // Brain / OpponentModel / Navigation:
 // - Prevent selection of previously sunk ships as targets.
 // - Clear targets that are no longer reachable.
