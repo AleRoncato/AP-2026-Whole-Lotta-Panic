@@ -7,3 +7,5 @@ edition = "2024"
 shared.workspace = true
 clue.workspace = true
 geometry.workspace = true
+conformance.workspace = true
+messages.workspace = true

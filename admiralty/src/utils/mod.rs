@@ -5,7 +5,7 @@ pub enum TurnMode {
 }
 
 use geometry::Cell;
-use shared::{IslandId, ShipId};
+use shared::{IslandId, Round, ShipId};
 #[non_exhaustive]
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -18,4 +18,7 @@ pub enum Action {
     BreakAlliance,
     Declare,
     Hold,
+}
+pub(crate) fn generate_turn_token(round: Round, id: ShipId) -> u64 {
+    6 * (u64::from(round) - 1) + u64::from(id.0)
 }

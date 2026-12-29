@@ -1,5 +1,5 @@
 use geometry::DefaultMap;
-use logging::{Dir, LogContext, Loggable, Source};
+use logging::{Dir, LogContext, Loggable, ShipRound, Source};
 use messages::harness_prelude::AdmiraltyToShip::{GameOver, RoundOpen, RoundResult, Welcome};
 use messages::harness_prelude::{AdmiraltyToShip, ShipToAdmiralty};
 use shared::{Round, ShipId};
