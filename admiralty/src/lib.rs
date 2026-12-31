@@ -74,13 +74,17 @@ impl<C: Chart> Admiralty<C> {
         }
 
         //ROUND LOOP
-
+        let mut outcome = None;
         while self.state != Finish {
             if let Some(nextmode) = self.pending_turn_mode.take() {
                 self.turn_mode = nextmode;
             }
             if let Some(nextdead) = self.pending_deadline.take() {
                 self.deadline_ms = nextdead;
+            }
+
+            if self.state == Pause {
+                self.wait_resume(BetweenRounds);
             }
 
             //ROUND OPEN
@@ -95,11 +99,15 @@ impl<C: Chart> Admiralty<C> {
 
             match self.turn_mode {
                 TurnMode::Simultaneous => {
-                    self.play_simultaneous();
+                    outcome = self.play_simultaneous();
                 }
                 TurnMode::Sequential => {
-                    self.play_sequential();
+                    outcome = self.play_sequential();
                 }
+            }
+
+            if outcome.is_some() {
+                self.state = Finish;
             }
         }
     }

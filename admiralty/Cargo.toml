@@ -9,3 +9,4 @@ clue.workspace = true
 geometry.workspace = true
 conformance.workspace = true
 messages.workspace = true
+views.workspace = true
